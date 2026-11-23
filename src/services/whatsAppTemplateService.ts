@@ -2,7 +2,10 @@ import axios from 'axios';
 import prisma from '../config/prisma';
 import { WHATSAPP_GRAPH_URL } from '../config/whatsapp';
 import { listWabaCredentials, resolveWhatsAppCredentials } from './whatsAppCredentials';
+import { isWhatsAppEnabled } from './whatsAppFeature';
 import { WhatsAppService } from './whatsAppService';
+import { HappileeService } from './happileeService';
+import { decrypt } from '../utils/encryption';
 
 type Components = Array<{ type: string; text?: string; format?: string; buttons?: any[] }>;
 
@@ -49,7 +52,45 @@ export const WhatsAppTemplateService = {
                 params = undefined; // `next` already carries the query string
             }
         }
+        upserted += await this.syncFromHappilee(organisationId);
         return { synced: upserted, wabas: wabas.length };
+    },
+
+    /** Mirror templates from every connected Happilee account (key-based, no WABA). */
+    async syncFromHappilee(organisationId: string): Promise<number> {
+        if (!(await isWhatsAppEnabled(organisationId))) return 0;
+        const accounts = await prisma.whatsAppAccount.findMany({
+            where: { organisationId, isDeleted: false, status: 'active', provider: 'happilee', accessToken: { not: null } }
+        });
+        let count = 0;
+        for (const a of accounts) {
+            let templates;
+            try { templates = await new HappileeService(decrypt(a.accessToken!)).getAllTemplates(); } catch (err: any) {
+                console.error('[WhatsAppTemplates] Happilee sync failed:', err.message);
+                continue;
+            }
+            for (const t of templates) {
+                if (!t.template_name) continue;
+                const language = t.language || 'en';
+                // Happilee may use named variables ({{name}}); the mirror and send flow use positional {{1}}.
+                const names = t.body_params || [];
+                let body = t.body || '';
+                names.forEach((n, i) => { body = body.split(`{{${n}}}`).join(`{{${i + 1}}}`); });
+                const components: any[] = [];
+                if (t.header) components.push({ type: 'HEADER', format: 'TEXT', text: t.header });
+                components.push({ type: 'BODY', text: body });
+                if (t.footer) components.push({ type: 'FOOTER', text: t.footer });
+                const status = (t.status || 'APPROVED').toUpperCase();
+                const category = (t.category || 'UTILITY').toUpperCase();
+                await prisma.whatsAppTemplate.upsert({
+                    where: { organisationId_name_language: { organisationId, name: t.template_name, language } },
+                    create: { organisationId, whatsappAccountId: a.id, metaTemplateId: String(t.template_id), name: t.template_name, language, category, status, components },
+                    update: { whatsappAccountId: a.id, metaTemplateId: String(t.template_id), category, status, components, syncedAt: new Date(), isDeleted: false }
+                });
+                count++;
+            }
+        }
+        return count;
     },
 
     async list(organisationId: string, opts: { status?: string; refresh?: boolean } = {}) {

@@ -126,6 +126,11 @@ export const createWhatsAppAccount = async (req: Request, res: Response) => {
             }
         });
 
+        if (account.provider === 'happilee') {
+            const { WhatsAppTemplateService } = await import('../services/whatsAppTemplateService');
+            WhatsAppTemplateService.syncFromHappilee(orgId as string).catch(e => console.error('[Happilee] initial template sync failed:', e.message));
+        }
+
         await syncIntegrationsJson(orgId as string);
 
         try {
