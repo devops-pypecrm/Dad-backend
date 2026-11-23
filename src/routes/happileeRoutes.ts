@@ -1,4 +1,5 @@
 import express from 'express';
+import multer from 'multer';
 import { protect } from '../middleware/authMiddleware';
 import { whatsappLimiter } from '../middleware/rateLimiter';
 import { requireOrgAdmin } from '../utils/whatsappHttp';
@@ -6,12 +7,14 @@ import { requireHappileeFeature } from '../services/whatsAppFeature';
 import * as c from '../controllers/happileeController';
 
 const router = express.Router();
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 16 * 1024 * 1024 } });
 router.use(protect, requireHappileeFeature, whatsappLimiter);
 
 // Any user: view templates/log and send a template to a lead they can see.
 router.get('/status', c.status as any);
 router.get('/templates', c.templates as any);
 router.post('/send-template', c.sendTemplate as any);
+router.post('/upload', upload.single('file'), c.uploadMedia as any);
 router.get('/messages', c.messages as any);
 router.post('/messages/:id/refresh', c.refreshStatus as any);
 

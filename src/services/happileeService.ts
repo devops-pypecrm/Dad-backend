@@ -77,7 +77,7 @@ export class HappileeService {
     }
 
     /** Create or update a contact in Happilee. */
-    async createContact(contact: { phone: string; countryCode?: string; firstName?: string; lastName?: string; email?: string; tags?: string[] }) {
+    async createContact(contact: { phone: string; countryCode?: string; firstName?: string; lastName?: string; email?: string; tags?: string[]; parameters?: { name: string; value: string }[] }) {
         const body: any = {
             phone_number: contact.phone.replace(/\D/g, ''),
             country_code: contact.countryCode || '+91',
@@ -85,8 +85,9 @@ export class HappileeService {
             last_name: contact.lastName,
             is_manually_saved: true,
             tags: contact.tags,
-            parameters: contact.email ? [{ name: 'email', value: contact.email }] : undefined
+            parameters: [...(contact.email ? [{ name: 'email', value: contact.email }] : []), ...(contact.parameters || [])].filter(p => p.value)
         };
+        if (!body.parameters.length) delete body.parameters;
         try {
             const res = await axios.post(`${BASE_URL}/createContact`, body, { headers: this.headers(), timeout: 15000 });
             return res.data;
@@ -169,6 +170,40 @@ export class HappileeService {
             return res.data;
         } catch (error: any) {
             this.fail(error, 'Failed to update tags in Happilee');
+        }
+    }
+
+    /** Template with a media header (and optional tags), via /sendMessage. `bodyParams` maps variable name -> value. */
+    async sendTemplateWithHeader(phone: string, templateId: string, bodyParams: Record<string, string>, headerMediaUrl: string, tags?: string[]) {
+        const template_params: any[] = [{ name: 'header', value: { media_url: headerMediaUrl } }];
+        if (Object.keys(bodyParams).length) template_params.push({ name: 'body', value: bodyParams });
+        try {
+            const res = await axios.post(`${BASE_URL}/sendMessage`, {
+                candidate_details: { phone_number: phone.replace(/\D/g, '') },
+                template_message_id: String(templateId),
+                template_params,
+                tags: tags && tags.length ? tags : undefined
+            }, { headers: this.headers(), timeout: 25000 });
+            if (res.data?.error) throw new Error(res.data.message || 'Happilee rejected the message');
+            return { messageUid: res.data?.message_uid as string | undefined, raw: res.data };
+        } catch (error: any) {
+            if (error.response) this.fail(error, 'Failed to send message via Happilee');
+            throw error;
+        }
+    }
+
+    /** Upload a file to Happilee's CDN and get a URL usable as a template header or attachment. */
+    async uploadFile(buffer: Buffer, filename: string, mimeType: string): Promise<string> {
+        const form = new FormData();
+        form.append('filename', new Blob([new Uint8Array(buffer)], { type: mimeType }), filename);
+        try {
+            const res = await axios.post(`${BASE_URL}/generateUploadedFileUrl`, form, { headers: { 'x-api-key': this.apiKey }, timeout: 60000, maxBodyLength: Infinity });
+            const url = res.data?.fileUrl;
+            if (!url) throw new Error('Happilee did not return a file URL');
+            return url;
+        } catch (error: any) {
+            if (error.response) this.fail(error, 'Failed to upload the file to Happilee');
+            throw error;
         }
     }
 }

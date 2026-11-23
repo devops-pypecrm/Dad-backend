@@ -8,6 +8,7 @@ import { HappileeService } from '../services/happileeService';
 // the WhatsApp hub. Every route is behind the per-organisation `happilee` feature flag.
 
 const MAX_BROADCAST = 1000;
+const MAX_PERSONALISED = 300;
 
 const orgOf = (req: Request) => getOrgId((req as any).user) as string;
 const errMsg = (e: any, fb: string) => e?.message || fb;
@@ -33,12 +34,29 @@ const fullPhone = (l: { phone: string; phoneCountryCode?: string | null }) => {
 };
 const splitPhone = (l: { phone: string; phoneCountryCode?: string | null }) => ({ cc: (l.phoneCountryCode || '+91').replace(/\D/g, ''), national: (l.phone || '').replace(/\D/g, '') });
 
+type TokenLead = { firstName?: string | null; lastName?: string | null; email?: string | null; phone?: string | null; company?: string | null };
+const TOKEN_RE = /\[(name|first_name|last_name|phone|email|company)\]/gi;
+const hasToken = (v: any) => typeof v === 'string' && /\[(name|first_name|last_name|phone|email|company)\]/i.test(v);
+/** Fill [name] [first_name] [last_name] [phone] [email] [company] from the lead; missing values become empty. */
+const fillTokens = (text: string, l: TokenLead) => text.replace(TOKEN_RE, (_m, k: string) => {
+    switch (k.toLowerCase()) {
+        case 'first_name': return l.firstName || '';
+        case 'last_name': return l.lastName || '';
+        case 'phone': return l.phone || '';
+        case 'email': return l.email || '';
+        case 'company': return l.company || '';
+        default: return [l.firstName, l.lastName].filter(Boolean).join(' ');
+    }
+}).replace(/\s{2,}/g, ' ').trim();
+const fillAll = (vals: Record<string, string>, l: TokenLead) => Object.fromEntries(Object.entries(vals).map(([k, v]) => [k, typeof v === 'string' ? fillTokens(v, l) : v]));
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+
 async function loadLeads(req: Request, ids: string[]) {
     const user = (req as any).user;
     const visibility = await getLeadVisibilityFilter(user, false);
     return prisma.lead.findMany({
         where: { AND: [{ organisationId: orgOf(req), isDeleted: false, id: { in: ids } }, visibility] },
-        select: { id: true, firstName: true, lastName: true, email: true, phone: true, phoneCountryCode: true }
+        select: { id: true, firstName: true, lastName: true, email: true, phone: true, phoneCountryCode: true, company: true, source: true, status: true }
     });
 }
 
@@ -91,18 +109,24 @@ export const templates = async (req: Request, res: Response) => {
 /** Send one template. Either `leadId` or `phone` (digits with country code). `params` = [{name, value}]. */
 export const sendTemplate = async (req: Request, res: Response) => {
     const svc = await client(req, res); if (!svc) return;
-    const { leadId, templateId, templateName, params } = req.body;
+    const { leadId, templateId, templateName, params, headerMediaUrl, tags } = req.body;
     let phone: string = String(req.body.phone || '').replace(/\D/g, '');
     if (!templateId) return res.status(400).json({ message: 'Choose a template.' });
+    let tokenLead: TokenLead = {};
     if (leadId) {
         const [lead] = await loadLeads(req, [leadId]);
         if (!lead) return res.status(404).json({ message: 'Lead not found.' });
         phone = fullPhone(lead);
+        tokenLead = lead;
     }
     if (phone.length < 8) return res.status(400).json({ message: 'Enter a valid phone number with country code.' });
+    const flat: Record<string, string> = {};
+    for (const p of Array.isArray(params) ? params : []) if (p?.name) flat[String(p.name)] = fillTokens(String(p.value ?? ''), tokenLead);
     const base = { organisationId: orgOf(req), userId: (req as any).user.id, leadId: leadId || null, kind: 'single', phone, templateId: String(templateId), templateName: templateName || null };
     try {
-        const r = await svc.sendTemplateById(phone, templateId, Array.isArray(params) ? params : []);
+        const r = headerMediaUrl
+            ? await svc.sendTemplateWithHeader(phone, templateId, flat, String(headerMediaUrl), Array.isArray(tags) ? tags : undefined)
+            : await svc.sendTemplateById(phone, templateId, Object.entries(flat).map(([name, value]) => ({ name, value })));
         const log = await prisma.happileeMessageLog.create({ data: { ...base, messageUid: r.messageUid || null, status: 'sent' } });
         res.json({ log });
     } catch (e) {
@@ -139,6 +163,30 @@ export const broadcast = async (req: Request, res: Response) => {
     if (!recipients.length) return res.status(400).json({ message: 'No valid recipients.' });
     if (recipients.length > MAX_BROADCAST) return res.status(400).json({ message: `A broadcast is limited to ${MAX_BROADCAST} recipients.` });
     const base = { organisationId: orgOf(req), userId: (req as any).user.id, kind: 'broadcast', recipientCount: recipients.length, templateId: String(templateId), templateName: templateName || null };
+
+    // Personalised: values contain [first_name] etc., so each person gets their own message, sent one by one in the background.
+    if (Object.values(bodyParams || {}).some(hasToken)) {
+        if (recipients.length > MAX_PERSONALISED) return res.status(400).json({ message: `Personalised broadcasts (using [name] etc.) are limited to ${MAX_PERSONALISED} recipients. Remove the placeholders or send in smaller batches.` });
+        const leadById = new Map<string, any>();
+        if (Array.isArray(leadIds)) for (const l of await loadLeads(req, leadIds.slice(0, MAX_BROADCAST))) leadById.set(`${splitPhone(l).cc}${splitPhone(l).national}`, l);
+        const log = await prisma.happileeMessageLog.create({ data: { ...base, status: 'queued' } });
+        res.json({ log, recipients: recipients.length, personalised: true, message: 'Sending personalised messages in the background.' });
+        (async () => {
+            let sent = 0, failed = 0; let firstErr = '';
+            for (const r of recipients) {
+                const lead = leadById.get(`${r.country_code}${r.phone_number}`) || { firstName: r.name.split(' ')[0], lastName: r.name.split(' ').slice(1).join(' '), phone: r.phone_number };
+                try {
+                    const vals = fillAll(bodyParams || {}, lead);
+                    if (headerMediaUrl) await svc.sendTemplateWithHeader(`${r.country_code}${r.phone_number}`, templateId, vals, String(headerMediaUrl));
+                    else await svc.sendTemplateById(`${r.country_code}${r.phone_number}`, templateId, Object.entries(vals).map(([name, value]) => ({ name, value })));
+                    sent++;
+                } catch (e) { failed++; if (!firstErr) firstErr = errMsg(e, 'Failed'); }
+                await sleep(250);
+            }
+            await prisma.happileeMessageLog.update({ where: { id: log.id }, data: { status: sent === 0 ? 'failed' : 'sent', error: failed ? `${failed} of ${recipients.length} failed. First error: ${firstErr}` : null, recipientCount: sent || recipients.length } }).catch(() => null);
+        })().catch(err => console.error('[Happilee] personalised broadcast crashed:', err));
+        return;
+    }
     try {
         const r = await svc.broadcast(templateId, recipients, bodyParams || {}, headerMediaUrl || undefined);
         if (r?.success === false) throw new Error(r.message || 'Happilee rejected the broadcast');
@@ -160,7 +208,7 @@ export const syncContacts = async (req: Request, res: Response) => {
     for (const l of leads) {
         const { cc, national } = splitPhone(l);
         try {
-            await svc.createContact({ phone: national, countryCode: `+${cc}`, firstName: l.firstName, lastName: l.lastName || undefined, email: l.email || undefined, tags: Array.isArray(tags) && tags.length ? tags : undefined });
+            await svc.createContact({ phone: national, countryCode: `+${cc}`, firstName: l.firstName, lastName: l.lastName || undefined, email: l.email || undefined, tags: Array.isArray(tags) && tags.length ? tags : undefined, parameters: [{ name: 'company', value: l.company || '' }, { name: 'lead_source', value: String(l.source || '') }, { name: 'lead_status', value: String(l.status || '') }] });
             ok++;
         } catch (e) { failed.push(`${l.firstName}: ${errMsg(e, 'failed')}`); }
     }
@@ -195,4 +243,12 @@ export const refreshStatus = async (req: Request, res: Response) => {
         const updated = r?.status ? await prisma.happileeMessageLog.update({ where: { id: log.id }, data: { status: String(r.status).toLowerCase() } }) : log;
         res.json({ log: updated });
     } catch (e) { res.status(502).json({ message: errMsg(e, 'Could not check status') }); }
+};
+
+/** Upload a file (image / video / document) to Happilee and return its CDN URL, for template media headers. */
+export const uploadMedia = async (req: Request, res: Response) => {
+    const svc = await client(req, res); if (!svc) return;
+    const file = (req as any).file;
+    if (!file) return res.status(400).json({ message: 'Choose a file to upload.' });
+    try { res.json({ url: await svc.uploadFile(file.buffer, file.originalname, file.mimetype) }); } catch (e) { res.status(502).json({ message: errMsg(e, 'Upload failed') }); }
 };
