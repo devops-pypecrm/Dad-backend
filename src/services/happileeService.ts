@@ -32,9 +32,12 @@ export class HappileeService {
 
     private fail(error: any, fallback: string): never {
         const status = error.response?.status;
+        const data0 = error.response?.data;
+        const apiMsg = typeof data0 === 'string' ? data0 : (data0?.error && typeof data0.error === 'string' ? data0.error : data0?.message);
+        if (status === 403 && /IP/i.test(apiMsg || '')) throw new Error(`${apiMsg} (Our server IP: ${process.env.HAPPILEE_EGRESS_IP || '65.2.169.30'})`);
         if (status === 401 || status === 403) throw new Error('Invalid Happilee API key, or this key does not have API access. Check the key in your Happilee account.');
         const data = error.response?.data;
-        throw new Error((typeof data === 'string' ? data : data?.message) || fallback);
+        throw new Error((typeof data === 'string' ? data : (typeof data?.error === 'string' ? data.error : data?.message)) || fallback);
     }
 
     /** Validates the API key by fetching one template (Happilee has no dedicated "whoami" endpoint). */
