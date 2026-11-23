@@ -128,4 +128,44 @@ export class HappileeService {
             throw error;
         }
     }
+
+    /** Send a template by Happilee template id with explicit params (flat name/value list). */
+    async sendTemplateById(phone: string, templateId: string, params: { name: string; value: string }[] = []) {
+        try {
+            const res = await axios.post(`${BASE_URL}/sendTemplateMessage`, {
+                candidate_details: { phone_number: phone.replace(/\D/g, '') },
+                template_message_id: String(templateId),
+                template_params: params
+            }, { headers: this.headers(), timeout: 20000 });
+            if (res.data?.error) throw new Error(res.data.message || 'Happilee rejected the message');
+            return { messageUid: res.data?.message_uid as string | undefined, raw: res.data };
+        } catch (error: any) {
+            if (error.response) this.fail(error, 'Failed to send message via Happilee');
+            throw error;
+        }
+    }
+
+    /** Queue a template broadcast to many recipients. `bodyParams` apply to every recipient. */
+    async broadcast(templateId: string, recipients: { name: string; phone_number: string; country_code: string }[], bodyParams: Record<string, string> = {}, headerMediaUrl?: string) {
+        const template_params: any[] = [];
+        if (headerMediaUrl) template_params.push({ name: 'header', value: { media_url: headerMediaUrl } });
+        if (Object.keys(bodyParams).length) template_params.push({ name: 'body', value: bodyParams });
+        try {
+            const res = await axios.post(`${BASE_URL}/initiateBroadcastMessage`, { recipients, template_message_id: String(templateId), template_params }, { headers: this.headers(), timeout: 30000 });
+            return res.data;
+        } catch (error: any) {
+            this.fail(error, 'Failed to start the Happilee broadcast');
+        }
+    }
+
+    async updateTags(phone: string, add?: string, remove?: string) {
+        try {
+            const res = await axios.post(`${BASE_URL}/updateDynamicTagsToUser`, {
+                tag_to_be_added: add || undefined, tag_to_be_removed: remove || undefined, candidate_phone_number: phone.replace(/\D/g, '')
+            }, { headers: this.headers(), timeout: 15000 });
+            return res.data;
+        } catch (error: any) {
+            this.fail(error, 'Failed to update tags in Happilee');
+        }
+    }
 }

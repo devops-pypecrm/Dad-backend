@@ -2833,3 +2833,21 @@ model InstagramScheduledPost {
 
   @@index([organisationId, status, scheduledFor])
 }
+
+model HappileeMessageLog {
+  id             String   @id @default(uuid())
+  organisationId String
+  userId         String?
+  leadId         String?
+  kind           String // single | broadcast
+  phone          String?
+  recipientCount Int      @default(1)
+  templateId     String?
+  templateName   String?
+  messageUid     String?
+  status         String   @default("sent") // sent | failed | queued | delivered | read ...
+  error          String?
+  createdAt      DateTime @default(now())
+
+  @@index([organisationId, createdAt])
+}

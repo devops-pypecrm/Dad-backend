@@ -64,3 +64,16 @@ export const requireAiFeature = async (req: Request, res: Response, next: NextFu
         next(err);
     }
 };
+
+export const isHappileeEnabled = (organisationId: string | null | undefined) => hasFeature(organisationId, 'happilee');
+export const HAPPILEE_NOT_ENABLED_MESSAGE = 'Happilee is not enabled for your organisation. Contact Pype CRM support to get it switched on.';
+
+/** Express guard for every authenticated Happilee route. */
+export const requireHappileeFeature = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        if (await isHappileeEnabled(getOrgId((req as any).user))) return next();
+        res.status(403).json({ message: HAPPILEE_NOT_ENABLED_MESSAGE, code: 'HAPPILEE_NOT_ENABLED' });
+    } catch (err) {
+        next(err);
+    }
+};
