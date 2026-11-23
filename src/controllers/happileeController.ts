@@ -252,3 +252,132 @@ export const uploadMedia = async (req: Request, res: Response) => {
     if (!file) return res.status(400).json({ message: 'Choose a file to upload.' });
     try { res.json({ url: await svc.uploadFile(file.buffer, file.originalname, file.mimetype) }); } catch (e) { res.status(502).json({ message: errMsg(e, 'Upload failed') }); }
 };
+
+// ---------------------------------------------------------------------------
+// Webhooks: Happilee -> CRM. Each organisation gets a secret URL; in Happilee > Webhooks the client adds one
+// webhook per type (name, type, URL). Payload shapes are not documented, so parsing is defensive and the raw
+// payloads are kept (last 100) so the mapping can be checked against what Happilee really sends.
+// ---------------------------------------------------------------------------
+import crypto from 'crypto';
+
+export const WEBHOOK_TYPES = [
+    { key: 'new_contact', label: 'New Contact', createsLead: true },
+    { key: 'new_contact_manual', label: 'New Contact (Manual)', createsLead: true },
+    { key: 'fb_lead_created', label: 'FB Lead Created', createsLead: true },
+    { key: 'ad_referral_captured', label: 'Ad Referral Captured', createsLead: true },
+    { key: 'new_message', label: 'New Message', createsLead: false },
+    { key: 'new_trigger_existing_contact', label: 'New Trigger (Existing Contact)', createsLead: false },
+    { key: 'selected_domain', label: 'Selected Domain', createsLead: false },
+    { key: 'assigned_operator', label: 'Assigned Operator', createsLead: false },
+] as const;
+const DEFAULT_CREATE_ON = WEBHOOK_TYPES.filter(t => t.createsLead).map(t => t.key as string);
+
+const PUBLIC_BASE = process.env.PUBLIC_API_URL || process.env.API_PUBLIC_URL || 'https://pypecrm.com';
+
+async function webhookConfig(orgId: string, create = false) {
+    const org = await prisma.organisation.findUnique({ where: { id: orgId }, select: { integrations: true } });
+    const integrations: any = { ...((org?.integrations as any) || {}) };
+    const h = { ...(integrations.happilee || {}) };
+    let changed = false;
+    if (!h.webhookToken && create) { h.webhookToken = crypto.randomBytes(24).toString('hex'); changed = true; }
+    if (!Array.isArray(h.webhookCreateOn)) { h.webhookCreateOn = DEFAULT_CREATE_ON; if (create) changed = true; }
+    if (changed) { integrations.happilee = h; await prisma.organisation.update({ where: { id: orgId }, data: { integrations } }); }
+    return h as { webhookToken?: string; webhookCreateOn: string[] };
+}
+
+export const webhookInfo = async (req: Request, res: Response) => {
+    const orgId = orgOf(req);
+    const h = await webhookConfig(orgId, true);
+    const events = await prisma.happileeWebhookEvent.findMany({ where: { organisationId: orgId }, orderBy: { createdAt: 'desc' }, take: 20 });
+    res.json({
+        baseUrl: `${PUBLIC_BASE}/api/happilee/webhook/${h.webhookToken}`,
+        types: WEBHOOK_TYPES.map(t => ({ key: t.key, label: t.label, url: `${PUBLIC_BASE}/api/happilee/webhook/${h.webhookToken}?type=${t.key}`, createLead: h.webhookCreateOn.includes(t.key) })),
+        events
+    });
+};
+
+export const webhookSettings = async (req: Request, res: Response) => {
+    const orgId = orgOf(req);
+    const valid = WEBHOOK_TYPES.map(t => t.key as string);
+    const createOn = (Array.isArray(req.body.createOn) ? req.body.createOn : []).filter((k: any) => valid.includes(k));
+    const org = await prisma.organisation.findUnique({ where: { id: orgId }, select: { integrations: true } });
+    const integrations: any = { ...((org?.integrations as any) || {}) };
+    integrations.happilee = { ...(integrations.happilee || {}), webhookCreateOn: createOn };
+    await prisma.organisation.update({ where: { id: orgId }, data: { integrations } });
+    res.json({ createOn });
+};
+
+export const webhookRotate = async (req: Request, res: Response) => {
+    const orgId = orgOf(req);
+    const org = await prisma.organisation.findUnique({ where: { id: orgId }, select: { integrations: true } });
+    const integrations: any = { ...((org?.integrations as any) || {}) };
+    integrations.happilee = { ...(integrations.happilee || {}), webhookToken: crypto.randomBytes(24).toString('hex') };
+    await prisma.organisation.update({ where: { id: orgId }, data: { integrations } });
+    res.json({ ok: true });
+};
+
+/** Flatten a nested payload into lowercase "last key" -> first string/number value. */
+function flatten(obj: any, out: Record<string, string> = {}, depth = 0): Record<string, string> {
+    if (!obj || typeof obj !== 'object' || depth > 5) return out;
+    for (const [k, v] of Object.entries(obj)) {
+        const key = k.toLowerCase().replace(/[\s-]/g, '_');
+        if (v && typeof v === 'object') flatten(v, out, depth + 1);
+        else if ((typeof v === 'string' || typeof v === 'number') && String(v).trim() && !(key in out)) out[key] = String(v).trim();
+    }
+    return out;
+}
+const pick = (m: Record<string, string>, keys: string[]) => { for (const k of keys) if (m[k]) return m[k]; return ''; };
+
+const normType = (raw: string) => raw.toLowerCase().replace(/[^a-z]+/g, '_').replace(/^_|_$/g, '');
+const TYPE_ALIASES: Record<string, string> = { ad_referral: 'ad_referral_captured', add_referral_captured: 'ad_referral_captured', referral_captured: 'ad_referral_captured', new_trigger: 'new_trigger_existing_contact', new_trigger_existing: 'new_trigger_existing_contact', facebook_lead_created: 'fb_lead_created', fb_lead: 'fb_lead_created' };
+
+/** PUBLIC (no login): called by Happilee. Always answers 200 quickly so Happilee does not retry endlessly. */
+export const webhookReceive = async (req: Request, res: Response) => {
+    const token = String(req.params.token || '');
+    const org = token.length >= 32 ? await prisma.organisation.findFirst({ where: { isDeleted: false, integrations: { path: ['happilee', 'webhookToken'], equals: token } as any }, select: { id: true, integrations: true } }) : null;
+    if (!org) return res.status(404).json({ message: 'Unknown webhook' });
+    const { isHappileeEnabled } = await import('../services/whatsAppFeature');
+    if (!(await isHappileeEnabled(org.id))) return res.status(403).json({ message: 'Happilee is not enabled' });
+
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const flat = flatten(body);
+    let type = normType(String(req.query.type || pick(flat, ['webhook_type', 'event_type', 'event', 'type', 'trigger_type', 'trigger']) || 'unknown'));
+    type = TYPE_ALIASES[type] || type;
+    const createOn: string[] = ((org.integrations as any)?.happilee?.webhookCreateOn) || DEFAULT_CREATE_ON;
+
+    let outcome = 'ignored'; let leadId: string | null = null;
+    try {
+        if (createOn.includes(type)) {
+            const rawPhone = pick(flat, ['phone_number', 'phone', 'mobile', 'mobile_number', 'whatsapp_number', 'whatsapp', 'wa_id', 'contact_number', 'candidate_phone_number', 'number', 'from']);
+            const phone = rawPhone.replace(/[^\d+]/g, '');
+            if (phone.replace(/\D/g, '').length < 8) outcome = 'no_phone';
+            else {
+                const first = pick(flat, ['first_name', 'firstname']);
+                const last = pick(flat, ['last_name', 'lastname']);
+                const name = first ? [first, last].filter(Boolean).join(' ') : pick(flat, ['name', 'full_name', 'profile_name', 'display_name', 'contact_name', 'customer_name']);
+                const cc = pick(flat, ['country_code', 'phonecountrycode']);
+                const fbLike = type === 'fb_lead_created' || type === 'ad_referral_captured';
+                const lead = {
+                    name: name || undefined, phone: cc && !phone.startsWith('+') && phone.length <= 10 ? `+${cc.replace(/\D/g, '')}${phone}` : phone,
+                    email: pick(flat, ['email', 'email_address']) || undefined,
+                    company: pick(flat, ['company', 'company_name']) || undefined,
+                    message: pick(flat, ['message', 'text', 'body', 'last_message']) || undefined,
+                    source: fbLike ? 'meta_ads' : 'whatsapp',
+                    campaignName: pick(flat, ['campaign_name', 'campaign', 'ad_name', 'headline', 'source_id']) || 'Happilee',
+                };
+                const { createLeadHandler } = await import('../routes/apiRoutes');
+                const result: { code: number; body: any } = await new Promise(resolve => {
+                    const fakeRes: any = { statusCode: 200, status(c: number) { this.statusCode = c; return this; }, json(b: any) { resolve({ code: this.statusCode, body: b }); return this; } };
+                    createLeadHandler({ body: lead, query: {}, header: () => undefined, user: { id: 'api-user', organisationId: org.id, role: 'api_client' } }, fakeRes).catch(() => resolve({ code: 500, body: {} }));
+                });
+                leadId = result.body?.id || result.body?.lead?.id || result.body?.leadId || null;
+                outcome = result.code >= 400 ? `error: ${result.body?.message || result.code}` : result.body?.blocked ? 'blocked' : (result.body?.isReEnquiry || result.body?.duplicate || /duplicate|re-?enquir|exist/i.test(String(result.body?.message || ''))) ? 'duplicate' : 'lead_created';
+            }
+        }
+    } catch (e) { outcome = `error: ${(e as Error).message}`.slice(0, 200); }
+
+    await prisma.happileeWebhookEvent.create({ data: { organisationId: org.id, type, payload: body as any, outcome, leadId } }).catch(() => null);
+    prisma.happileeWebhookEvent.findMany({ where: { organisationId: org.id }, orderBy: { createdAt: 'desc' }, skip: 100, select: { id: true } })
+        .then(old => old.length ? prisma.happileeWebhookEvent.deleteMany({ where: { id: { in: old.map(o => o.id) } } }) : null).catch(() => null);
+    res.json({ ok: true, outcome });
+};

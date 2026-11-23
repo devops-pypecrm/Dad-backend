@@ -39,7 +39,7 @@ const router = express.Router();
  * @route POST /api/v1/leads
  * @desc Create a lead via public API
  */
-router.post('/leads', verifyApiKey, async (req, res) => {
+export const createLeadHandler = async (req: any, res: any) => {
     const REQUEST_ID = Math.random().toString(36).substring(7);
     console.log(`[LeadAPI][${REQUEST_ID}] Step 1: Request Received at ${new Date().toISOString()}`);
     
@@ -293,7 +293,8 @@ router.post('/leads', verifyApiKey, async (req, res) => {
             detail: process.env.NODE_ENV === 'development' ? (error as Error).message : 'Please check server logs for RequestID ' + REQUEST_ID
         });
     }
-});
+};
+router.post('/leads', verifyApiKey, createLeadHandler);
 
 /**
  * @route GET /api/v1/leads

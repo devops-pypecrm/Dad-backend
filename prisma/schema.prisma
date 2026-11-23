@@ -2851,3 +2851,15 @@ model HappileeMessageLog {
 
   @@index([organisationId, createdAt])
 }
+
+model HappileeWebhookEvent {
+  id             String   @id @default(uuid())
+  organisationId String
+  type           String
+  payload        Json
+  outcome        String // lead_created | duplicate | ignored | no_phone | error: ...
+  leadId         String?
+  createdAt      DateTime @default(now())
+
+  @@index([organisationId, createdAt])
+}
