@@ -85,6 +85,15 @@ export const MetaLeadService = {
                         });
                         metaLeadData = response.data;
                         fetchedSuccess = true;
+                        // No campaign/ad attribution (e.g. the org's own token is dead and another org's
+                        // token fetched the lead): resolve the form's real name so the campaign column
+                        // doesn't fall back to a bare "Form: <id>".
+                        if (!metaLeadData.campaign_name && !metaLeadData.ad_name && !metaLeadData.form_name && (metaLeadData.form_id || formId)) {
+                            try {
+                                const formRes = await axios.get(`https://graph.facebook.com/${META_API_VERSION}/${metaLeadData.form_id || formId}`, { params: { access_token: accessToken, fields: 'name' } });
+                                if (formRes.data?.name) metaLeadData.form_name = formRes.data.name;
+                            } catch { /* keep the existing fallback */ }
+                        }
                         break;
                     } catch (e: any) {
                         lastError = e;
