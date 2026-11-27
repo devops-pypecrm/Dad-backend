@@ -11,6 +11,7 @@ import {
     getUserCallAnalytics,
     deleteRecording
 } from '../controllers/callController';
+import { getUserCallBreakdown } from '../controllers/callBreakdownController';
 import { protect } from '../middleware/authMiddleware';
 
 const router = express.Router();
@@ -35,6 +36,7 @@ const upload = multer({ storage });
 router.route('/').get(protect, getAllCalls);
 router.route('/stats').get(protect, getCallStats);
 router.route('/reports/user-analytics').get(protect, getUserCallAnalytics);
+router.route('/reports/user-breakdown').get(protect, getUserCallBreakdown);
 
 // Call actions
 router.route('/initiate').post(protect, initiateCall);
