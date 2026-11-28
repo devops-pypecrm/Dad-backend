@@ -9,6 +9,7 @@ import {
     getDailyReport,
     getLeadDistributionReport
 } from '../controllers/reportController';
+import { getSourceRoiReport } from '../controllers/sourceRoiController';
 import { protect as authMiddleware } from '../middleware/authMiddleware';
 
 const router = Router();
@@ -30,6 +31,9 @@ router.get('/user-performance-details', getUserPerformanceDetails);
 
 // Daily Report (New)
 router.get('/daily-report', getDailyReport);
+
+// Source & ROI report (source / campaign / form / user, with Meta ad spend)
+router.get('/source-roi', getSourceRoiReport);
 
 // Sales book with time period filter
 router.get('/sales-book', getSalesBook);
