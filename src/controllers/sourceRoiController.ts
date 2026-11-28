@@ -20,7 +20,8 @@ import { decrypt } from '../utils/encryption';
  *     at its campaign's cost-per-lead
  *
  * Converted = lead status 'won' OR a closed_won opportunity on the lead.
- * Lost      = lead status 'lost' OR a closed_lost opportunity (and not converted).
+ * Lost      = lead status in `lostStatuses` (default 'lost') OR a closed_lost
+ *             opportunity (and not converted).
  * Revenue   = sum of closed_won opportunity amounts on the cohort's leads.
  * Spend comes live from the org's connected Meta ad accounts (insights API,
  * same date range) and is cached for 10 minutes per org + range.
@@ -191,6 +192,11 @@ export const getSourceRoiReport = async (req: Request, res: Response) => {
         if (!orgId) return res.status(400).json({ message: 'Organisation ID is required' });
 
         const { startDate, endDate, source, campaign, branchId } = req.query as Record<string, string | undefined>;
+        // Which lead statuses count as "lost" — orgs use their own dead-lead statuses
+        // (e.g. not_interested, invalid), so the page lets the user pick; default 'lost'.
+        const lostStatuses = new Set(
+            (req.query.lostStatuses as string | undefined)?.split(',').map((x) => x.trim()).filter(Boolean) || ['lost'],
+        );
         const range = istRange(startDate, endDate);
 
         const conds: Prisma.Sql[] = [
@@ -265,7 +271,7 @@ export const getSourceRoiReport = async (req: Request, res: Response) => {
 
         const statusSel = (l: LeadRow) => {
             const converted = l.status === 'won' || wonValue.has(l.id);
-            const lost = !converted && (l.status === 'lost' || hasLostOpp.has(l.id));
+            const lost = !converted && (lostStatuses.has(l.status) || hasLostOpp.has(l.id));
             return { converted, lost };
         };
         const add = (a: Agg, l: LeadRow, withCost: boolean) => {
@@ -396,7 +402,7 @@ export const getSourceRoiReport = async (req: Request, res: Response) => {
         res.json({
             startDate: range.since,
             endDate: range.until,
-            filters: { source: source || null, campaign: campaign || null, branchId: branchId || null },
+            filters: { source: source || null, campaign: campaign || null, branchId: branchId || null, lostStatuses: [...lostStatuses] },
             orgCurrency: org?.currency || null,
             adCurrencies: currencies,
             meta: { connected: meta.connected, errors: meta.errors },
