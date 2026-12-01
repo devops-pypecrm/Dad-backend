@@ -712,8 +712,19 @@ export const DistributionService = {
                 break;
             }
 
+            // Every on-duty user is at their daily quota: still keep the lead
+            // inside the rule — round-robin among on-duty users ignoring quota.
+            // Only when nobody in the rule is on duty does it fall back to admin.
             if (!nextUser) {
-                console.log('[DistributionService] All campaign users at quota or unavailable');
+                for (let i = 0; i < orderedUsers.length; i++) {
+                    const user: any = orderedUsers[(startIndex + i) % orderedUsers.length];
+                    if (this.isUserAvailable(user)) { nextUser = user; break; }
+                }
+                if (nextUser) console.log(`[DistributionService] Rule ${rule.name}: all on-duty users at quota, assigning over quota to ${nextUser.id}`);
+            }
+
+            if (!nextUser) {
+                console.log('[DistributionService] All campaign users off duty / unavailable');
                 return null;
             }
 
