@@ -13,6 +13,33 @@ export const DistributionService = {
     /**
      * Assign a lead to a user based on active assignment rules (Round Robin, Top Performer, etc.)
      */
+    /**
+     * Admin fallback used whenever a lead can't go to a rule user (no rule
+     * matched, everyone at quota/off-duty). Previously every fallback did
+     * `findFirst({ role: 'admin', isActive: true })` with no ordering and no
+     * off-duty check, so an arbitrary (often off-duty) admin silently received
+     * all overflow leads. Order: preferred user (e.g. the rule's creator) if an
+     * active on-duty admin -> oldest on-duty admin -> oldest active admin.
+     */
+    async pickFallbackAdmin(organisationId: string, preferredUserId?: string | null): Promise<{ id: string; branchId: string | null } | null> {
+        if (preferredUserId) {
+            const preferred = await prisma.user.findFirst({
+                where: { id: preferredUserId, organisationId, role: 'admin', isActive: true, isOffDuty: false },
+                select: { id: true, branchId: true }
+            });
+            if (preferred) return preferred;
+        }
+        return (await prisma.user.findFirst({
+            where: { organisationId, role: 'admin', isActive: true, isOffDuty: false },
+            orderBy: { createdAt: 'asc' },
+            select: { id: true, branchId: true }
+        })) || (await prisma.user.findFirst({
+            where: { organisationId, role: 'admin', isActive: true },
+            orderBy: { createdAt: 'asc' },
+            select: { id: true, branchId: true }
+        }));
+    },
+
     async assignLead(lead: any, organisationId: string, ruleId?: string, fallbackUserId?: string): Promise<string | null> {
         try {
             console.log(`[DistributionService] Attempting to assign lead ${lead.id || 'new'} (Branch: ${lead.branchId || 'None'})`);
@@ -42,14 +69,7 @@ export const DistributionService = {
                 let finalFallbackId = fallbackUserId;
                 if (!finalFallbackId) {
                     // Find an active administrator in this specific organisation
-                    const orgAdmin = await prisma.user.findFirst({
-                        where: {
-                            organisationId: organisationId,
-                            role: 'admin',
-                            isActive: true
-                        },
-                        select: { id: true, branchId: true }
-                    });
+                    const orgAdmin = await this.pickFallbackAdmin(organisationId);
 
                     if (orgAdmin) {
                         finalFallbackId = orgAdmin.id;
@@ -157,22 +177,7 @@ export const DistributionService = {
                             console.log(`[DistributionService] User ${assignedUserId} (${assignedUser.firstName || ''} ${assignedUser.lastName || ''}) is off-duty. Routing lead to organisation admin...`);
                             
                             // Find an active administrator in this specific organisation
-                            const orgAdmin = await prisma.user.findFirst({
-                                where: {
-                                    organisationId: organisationId,
-                                    role: 'admin',
-                                    isActive: true,
-                                    isOffDuty: false
-                                },
-                                select: { id: true, branchId: true }
-                            }) || await prisma.user.findFirst({
-                                where: {
-                                    organisationId: organisationId,
-                                    role: 'admin',
-                                    isActive: true
-                                },
-                                select: { id: true, branchId: true }
-                            });
+                            const orgAdmin = await this.pickFallbackAdmin(organisationId, rule.createdById);
 
                             let finalFallbackId = orgAdmin?.id;
                             if (!finalFallbackId) {
@@ -295,14 +300,7 @@ export const DistributionService = {
             if (!matchedAnyRule && lead.source === 'meta_leadgen') {
                 console.log(`[DistributionService] No campaign rules matched for Meta Lead ${lead.id}. Falling back to Admin.`);
                 
-                const orgAdmin = await prisma.user.findFirst({
-                    where: {
-                        organisationId: organisationId,
-                        role: 'admin',
-                        isActive: true
-                    },
-                    select: { id: true, branchId: true }
-                });
+                const orgAdmin = await this.pickFallbackAdmin(organisationId);
 
                 if (orgAdmin) {
                     await prisma.lead.update({
@@ -528,15 +526,8 @@ export const DistributionService = {
                 return rule.targetManagerId;
             }
 
-            // 3. Fallback to any admin in the organisation
-            const admin = await prisma.user.findFirst({
-                where: {
-                    organisationId: rule.organisationId,
-                    role: 'admin',
-                    isActive: true
-                },
-                select: { id: true }
-            });
+            // 3. Fallback to an on-duty admin (the rule's creator first)
+            const admin = await this.pickFallbackAdmin(rule.organisationId, rule.createdById);
 
             if (admin) {
                 console.log(`[DistributionService] Fallback to admin ${admin.id}`);
