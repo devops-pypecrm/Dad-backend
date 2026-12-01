@@ -5,8 +5,9 @@ import { protect } from '../middleware/authMiddleware';
 const router = express.Router();
 
 import { authLimiter } from '../middleware/rateLimiter';
+import { requireRecaptcha } from '../middleware/recaptcha';
 
-router.post('/login', authLimiter, authUser);
+router.post('/login', authLimiter, requireRecaptcha('login'), authUser);
 router.post('/register', authLimiter, registerUser);
 router.post('/forgot-password', authLimiter, forgotPassword);
 router.put('/reset-password/:resetToken', resetPassword);

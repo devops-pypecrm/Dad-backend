@@ -10,6 +10,7 @@ import { getPublicDailySummary } from '../controllers/dailySummaryController';
 import { submitEnquiry } from '../controllers/enquiryController';
 import { chatWithPublicAssistant } from '../controllers/publicChatController';
 import rateLimit from 'express-rate-limit';
+import { isRecaptchaEnabled, recaptchaConfig } from '../middleware/recaptcha';
 
 const router = express.Router();
 
@@ -18,6 +19,14 @@ const router = express.Router();
  * @desc Public Health Check
  */
 router.get('/health', (req, res) => res.status(200).send('OK'));
+
+/**
+ * @route GET /api/public/recaptcha-config
+ * Public site key for the web login's reCAPTCHA v3 check (empty = check off).
+ */
+router.get('/recaptcha-config', (req, res) => {
+    res.json({ enabled: isRecaptchaEnabled(), siteKey: isRecaptchaEnabled() ? recaptchaConfig().siteKey : null });
+});
 
 /**
  * @route POST /api/public/webforms/:id/submit

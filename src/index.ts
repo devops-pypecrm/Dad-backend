@@ -120,9 +120,9 @@ app.use(helmet({
             styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
             fontSrc: ["'self'", "https://fonts.gstatic.com"],
             imgSrc: ["'self'", "data:", "https:", "blob:"],
-            scriptSrc: ["'self'"],
-            connectSrc: ["'self'", "https://api.facebook.com", "https://graph.facebook.com"],
-            frameSrc: ["'none'"],
+            scriptSrc: ["'self'", "https://www.google.com", "https://www.gstatic.com"], // reCAPTCHA (login)
+            connectSrc: ["'self'", "https://api.facebook.com", "https://graph.facebook.com", "https://www.google.com"],
+            frameSrc: ["https://www.google.com", "https://recaptcha.google.com"], // reCAPTCHA's hidden iframe only
             objectSrc: ["'self'", "data:", "blob:"],
             baseUri: ["'self'"],
             formAction: ["'self'"],
