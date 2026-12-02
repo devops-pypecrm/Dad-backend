@@ -119,6 +119,9 @@ export const completeCall = async (req: Request, res: Response) => {
                         reason: 'Auto-updated via Browser Call Completion'
                     }
                 }).catch(() => {});
+                import('../services/metaConversionService').then(({ MetaConversionService }) => {
+                    MetaConversionService.sendLeadStatusEvent(interaction.organisationId, interaction.leadId!, 'contacted', 'new');
+                }).catch(console.error);
             }
         }
 

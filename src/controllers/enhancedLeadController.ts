@@ -348,6 +348,17 @@ export const updateLeadEnhanced = async (req: Request, res: Response) => {
             } catch (error) {
                 logger.error('Lead workflow trigger failed', error, 'LEADS', userId, organisationId || undefined, { leadId });
             }
+
+            if (organisationId) {
+                import('../services/metaConversionService').then(({ MetaConversionService }) => {
+                    MetaConversionService.sendLeadStatusEvent(
+                        organisationId,
+                        updatedLead,
+                        sanitizedData.status,
+                        existingLead.status
+                    );
+                }).catch(console.error);
+            }
         }
 
         logger.info('Lead updated successfully', 'LEADS', userId, organisationId || undefined, { leadId });

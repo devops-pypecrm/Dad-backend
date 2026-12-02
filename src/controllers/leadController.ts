@@ -855,30 +855,15 @@ export const updateLead = async (req: express.Request, res: express.Response) =>
                 }
             }).catch(() => {});
 
-            // Meta Conversion API: Down-funnel Lead Quality Events
-            // This trains Meta's algorithm to find high-quality leads, not just cheap ones.
+            // Meta Conversion API: Send event for every lead status change (built-in or custom)
+            // so Meta's algorithm receives full-funnel signals across all org statuses.
             import('../services/metaConversionService').then(({ MetaConversionService }) => {
-                let eventName = '';
-                if (updates.status === 'qualified') eventName = 'Lead_Qualified';
-                else if (updates.status === 'converted') eventName = 'Lead_Converted';
-                else if (updates.status === 'lost' || updates.status === 'rejected') eventName = 'Lead_Disqualified';
-
-                if (eventName) {
-                    MetaConversionService.sendEvent(currentLead.organisationId, {
-                        eventName,
-                        userData: {
-                            email: currentLead.email,
-                            phone: currentLead.phone,
-                            firstName: currentLead.firstName,
-                            lastName: currentLead.lastName,
-                            externalId: currentLead.id,
-                        },
-                        customData: {
-                            lead_status: updates.status,
-                            previous_status: currentLead.status
-                        }
-                    }, currentLead.branchId);
-                }
+                MetaConversionService.sendLeadStatusEvent(
+                    currentLead.organisationId,
+                    currentLead,
+                    updates.status,
+                    currentLead.status
+                );
             }).catch(console.error);
         }
 
@@ -1972,6 +1957,13 @@ export const convertLead = async (req: express.Request, res: express.Response) =
 
             return { account, contact, opportunity, lead: updatedLead, migratedProducts: leadProducts.length };
         });
+
+        // Meta Conversion API: Emit lead status change on conversion (converted / won / lost)
+        if (result.lead.status !== lead.status) {
+            import('../services/metaConversionService').then(({ MetaConversionService }) => {
+                MetaConversionService.sendLeadStatusEvent(orgId, lead, result.lead.status, lead.status);
+            }).catch(console.error);
+        }
 
         // Audit Log for conversion
         try {

@@ -775,6 +775,9 @@ export const uploadCallRecording = async (req: Request, res: Response) => {
                             where: { id: targetLeadId },
                             data: { status: newStatus, lastContactDate: callDate }
                         }).catch(() => {});
+                        import('../services/metaConversionService').then(({ MetaConversionService }) => {
+                            MetaConversionService.sendLeadStatusEvent(user.organisationId, targetLeadId, newStatus, 'new');
+                        }).catch(console.error);
                     }
                 }
             } catch (err: any) {
@@ -1226,6 +1229,9 @@ export const syncCallLogs = async (req: Request, res: Response) => {
                                         reason: 'Auto-updated via Android Sync (Heal)'
                                     }
                                 });
+                                import('../services/metaConversionService').then(({ MetaConversionService }) => {
+                                    MetaConversionService.sendLeadStatusEvent(user.organisationId, targetLeadId, newStatus, 'new');
+                                }).catch(console.error);
                             }
                         }
                         if (targetContactId) {
@@ -1481,6 +1487,9 @@ export const syncCallLogs = async (req: Request, res: Response) => {
                                 reason: 'Auto-updated via Android Sync (New)'
                             }
                         });
+                        import('../services/metaConversionService').then(({ MetaConversionService }) => {
+                            MetaConversionService.sendLeadStatusEvent(user.organisationId, targetLeadId, newStatus, 'new');
+                        }).catch(console.error);
                     }
                 }
                 if (targetContactId) {

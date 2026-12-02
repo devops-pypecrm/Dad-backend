@@ -198,6 +198,9 @@ export const createInteractionGeneric = async (req: Request, res: Response) => {
                             reason: 'Auto-updated via Manual Interaction Logging'
                         }
                     }).catch(() => {});
+                    import('../services/metaConversionService').then(({ MetaConversionService }) => {
+                        MetaConversionService.sendLeadStatusEvent(interaction.organisationId, lead, newStatus, 'new');
+                    }).catch(console.error);
                 }
             }
             if (contact) {

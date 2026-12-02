@@ -627,6 +627,14 @@ export const updateOpportunity = async (req: Request, res: Response) => {
                         reason: `Opportunity closed as ${newLeadStatus === 'won' ? 'Won' : 'Lost'}`
                     }
                 });
+                import('../services/metaConversionService').then(({ MetaConversionService }) => {
+                    MetaConversionService.sendLeadStatusEvent(
+                        opportunity.organisationId,
+                        syncedLead.id,
+                        newLeadStatus,
+                        syncedLead.status
+                    );
+                }).catch(console.error);
             }
         }
 
