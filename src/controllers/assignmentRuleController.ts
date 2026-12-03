@@ -2,6 +2,43 @@ import { Request, Response } from 'express';
 import prisma from '../config/prisma';
 import { getOrgId } from '../utils/hierarchyUtils';
 
+/**
+ * Strip empty/incomplete condition rows (e.g. default UI row with value: "")
+ * so a rule created or edited with blank condition inputs behaves as an
+ * unconditional catch-all ("match all leads") instead of matching `field === ""`.
+ */
+const sanitizeCriteria = (criteria: any): any[] => {
+    if (!Array.isArray(criteria)) return [];
+    return criteria.filter((c) => {
+        if (!c || typeof c !== 'object' || !c.field) return false;
+        if (c.value === undefined || c.value === null) return false;
+        if (typeof c.value === 'string' && c.value.trim() === '') return false;
+        if (Array.isArray(c.value) && c.value.length === 0) return false;
+        return true;
+    });
+};
+
+/**
+ * Ensure multi-user selections always use `campaign_users` round-robin
+ * even if the form left `distributionType` as `specific_user`.
+ */
+const normalizeDistribution = (distributionType: string | undefined, assignTo: any) => {
+    let resolvedType = distributionType || 'specific_user';
+    const normalizedAssignTo = assignTo && typeof assignTo === 'object' ? { ...assignTo } : assignTo;
+
+    if (Array.isArray(normalizedAssignTo?.users)) {
+        normalizedAssignTo.users = normalizedAssignTo.users.filter((id: any) => typeof id === 'string' && id.trim() !== '');
+    }
+
+    if (resolvedType === 'specific_user' && Array.isArray(normalizedAssignTo?.users) && normalizedAssignTo.users.length > 1) {
+        resolvedType = 'campaign_users';
+    } else if (resolvedType === 'campaign_users' && (!Array.isArray(normalizedAssignTo?.users) || normalizedAssignTo.users.length === 0) && normalizedAssignTo?.value) {
+        normalizedAssignTo.users = [normalizedAssignTo.value];
+    }
+
+    return { distributionType: resolvedType, assignTo: normalizedAssignTo };
+};
+
 export const getAssignmentRules = async (req: Request, res: Response) => {
     try {
         const user = (req as any).user;
@@ -77,19 +114,21 @@ export const createAssignmentRule = async (req: Request, res: Response) => {
             branchIdToSet = user.branchId;
         }
 
+        const normalized = normalizeDistribution(req.body.distributionType, req.body.assignTo);
+
         const ruleData: any = {
             name: req.body.name,
             description: req.body.description,
             isActive: req.body.isActive ?? true,
             priority: Number(req.body.priority) || 0,
             entity: req.body.entity || 'Lead',
-            distributionType: req.body.distributionType || 'specific_user',
+            distributionType: normalized.distributionType,
             distributionScope: req.body.distributionScope || 'organisation',
             targetRole: req.body.targetRole,
             targetManagerId: req.body.targetManagerId,
             ruleType: req.body.ruleType || 'round_robin',
-            criteria: req.body.criteria || [],
-            assignTo: req.body.assignTo,
+            criteria: sanitizeCriteria(req.body.criteria),
+            assignTo: normalized.assignTo,
             companySize: req.body.companySize,
             // Hard-forced off platform-wide - caused a notification-spam
             // incident (see leadRotationService.ts). Re-enable only once
@@ -151,6 +190,19 @@ export const updateAssignmentRule = async (req: Request, res: Response) => {
 
         const isAdmin = user.role === 'admin' || user.role === 'super_admin';
         const updateData = { ...req.body };
+
+        if (updateData.criteria !== undefined) {
+            updateData.criteria = sanitizeCriteria(updateData.criteria);
+        }
+
+        if (updateData.distributionType !== undefined || updateData.assignTo !== undefined) {
+            const normalized = normalizeDistribution(
+                updateData.distributionType ?? existing.distributionType,
+                updateData.assignTo ?? existing.assignTo
+            );
+            updateData.distributionType = normalized.distributionType;
+            updateData.assignTo = normalized.assignTo;
+        }
 
         // Hard-forced off platform-wide - see createAssignmentRule's comment.
         updateData.enableRotation = false;

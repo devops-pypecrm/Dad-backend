@@ -264,14 +264,18 @@ export const createLeadHandler = async (req: any, res: any) => {
             console.error(`[LeadAPI][${REQUEST_ID}] Notification error:`, notifierErr);
         }
 
-        // Async Distribution 
+        // Distribution before real-time emit so newly created leads carry their assigned owner
         if (!assignedToId) {
             console.log(`[LeadAPI][${REQUEST_ID}] Step 11: Triggering Distribution Service...`);
-            DistributionService.assignLead(lead, orgId).then(() => {
+            try {
+                const distributedOwnerId = await DistributionService.assignLead(lead, orgId);
+                if (distributedOwnerId) {
+                    lead.assignedToId = distributedOwnerId;
+                }
                 console.log(`[LeadAPI][${REQUEST_ID}] Step 11 success: Distribution complete.`);
-            }).catch(err => {
+            } catch (err) {
                 console.error(`[LeadAPI][${REQUEST_ID}] Distribution Error (ignored):`, err);
-            });
+            }
         }
 
         // Real-time Sync

@@ -305,31 +305,13 @@ export const WhatsAppIntegrationService = {
                 const contactName = message.senderName || message.from;
                 const cleanPhone = normalizedPhone; // Service handles normalization
 
-                // Resolve target branch early to isolate duplicate check
                 const { DistributionService } = await import('./distributionService');
 
-                // Simulate distribution to find target owner and their branch
-                // We use a dummy lead object for simulation
-                const targetOwnerId = await DistributionService.assignLead(
-                    { firstName: contactName, phone: cleanPhone, organisationId },
-                    organisationId
-                );
-
-                let targetBranchId = null;
-                if (targetOwnerId) {
-                    const assignedUser = await prisma.user.findUnique({
-                        where: { id: targetOwnerId },
-                        select: { branchId: true }
-                    });
-                    targetBranchId = assignedUser?.branchId || null;
-                }
-
-                // Check for duplicates in the RESOLVED branch
+                // Check for duplicates first so repeat messages never advance round-robin
                 const duplicateCheck = await DuplicateLeadService.checkDuplicate(
                     cleanPhone,
                     null,
-                    organisationId,
-                    targetBranchId
+                    organisationId
                 );
 
                 let leadToLink;
@@ -356,11 +338,13 @@ export const WhatsAppIntegrationService = {
                                 phone: cleanPhone,
                                 source: 'whatsapp',
                                 status: 'new',
-                                organisationId,
-                                assignedToId: targetOwnerId || undefined,
-                                branchId: targetBranchId
+                                organisationId
                             }
                         });
+                        const assignedOwnerId = await DistributionService.assignLead(leadToLink, organisationId);
+                        if (assignedOwnerId) {
+                            leadToLink.assignedToId = assignedOwnerId;
+                        }
                     } catch (leadCreateError: any) {
                         if (leadCreateError?.code === 'P2002') {
                             // Lost a race to a concurrent inbound message from the same
@@ -370,8 +354,7 @@ export const WhatsAppIntegrationService = {
                             const raceWinner = await DuplicateLeadService.checkDuplicate(
                                 cleanPhone,
                                 null,
-                                organisationId,
-                                targetBranchId
+                                organisationId
                             );
                             leadToLink = raceWinner.existingLead;
                         } else {

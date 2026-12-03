@@ -137,10 +137,14 @@ export const DistributionService = {
                     // 3. Dispatch based on Distribution Type
                     switch (rule.distributionType) {
                         case 'specific_user': {
-                            // Assign directly if defined
                             const assignTo = rule.assignTo as any;
-                            if (assignTo && assignTo.value) {
+                            // Defensive: if multiple users were stored under assignTo.users, round-robin across them
+                            if (assignTo && Array.isArray(assignTo.users) && assignTo.users.length > 1) {
+                                assignedUserId = await this.executeCampaignUsers(rule);
+                            } else if (assignTo && assignTo.value) {
                                 assignedUserId = assignTo.value;
+                            } else if (assignTo && Array.isArray(assignTo.users) && assignTo.users.length === 1) {
+                                assignedUserId = assignTo.users[0];
                             }
                             break;
                         }
@@ -198,59 +202,63 @@ export const DistributionService = {
                             }
 
                             if (finalFallbackId) {
-                                const fallbackUser = await prisma.user.findUnique({
-                                    where: { id: finalFallbackId },
-                                    select: { branchId: true }
-                                });
+                                if (lead.id) {
+                                    const fallbackUser = await prisma.user.findUnique({
+                                        where: { id: finalFallbackId },
+                                        select: { branchId: true }
+                                    });
 
-                                await prisma.lead.update({
-                                    where: { id: lead.id },
-                                    data: {
-                                        assignedToId: finalFallbackId,
-                                        branchId: fallbackUser?.branchId || lead.branchId
-                                    }
-                                });
+                                    await prisma.lead.update({
+                                        where: { id: lead.id },
+                                        data: {
+                                            assignedToId: finalFallbackId,
+                                            branchId: fallbackUser?.branchId || lead.branchId
+                                        }
+                                    });
 
-                                await prisma.leadHistory.create({
-                                    data: {
-                                        leadId: lead.id,
-                                        oldOwnerId: oldOwnerId,
-                                        newOwnerId: finalFallbackId,
-                                        changedById: finalFallbackId,
-                                        reason: `Re-routed to admin because assigned user ${assignedUser.firstName || ''} ${assignedUser.lastName || ''} is off-duty`
-                                    }
-                                });
+                                    await prisma.leadHistory.create({
+                                        data: {
+                                            leadId: lead.id,
+                                            oldOwnerId: oldOwnerId,
+                                            newOwnerId: finalFallbackId,
+                                            changedById: finalFallbackId,
+                                            reason: `Re-routed to admin because assigned user ${assignedUser.firstName || ''} ${assignedUser.lastName || ''} is off-duty`
+                                        }
+                                    });
 
-                                this.notifyUser(finalFallbackId, lead, organisationId);
+                                    this.notifyUser(finalFallbackId, lead, organisationId);
+                                }
                                 console.log(`[DistributionService] Assigned lead to fallback admin/owner ${finalFallbackId} because primary assignee was off-duty`);
                                 return finalFallbackId;
                             }
                         }
 
-                        await prisma.lead.update({
-                            where: { id: lead.id },
-                            data: { 
-                                assignedToId: assignedUserId,
-                                branchId: assignedUser?.branchId || lead.branchId
-                            }
-                        });
+                        if (lead.id) {
+                            await prisma.lead.update({
+                                where: { id: lead.id },
+                                data: { 
+                                    assignedToId: assignedUserId,
+                                    branchId: assignedUser?.branchId || lead.branchId
+                                }
+                            });
 
-                        // Create history record
-                        await prisma.leadHistory.create({
-                            data: {
-                                leadId: lead.id,
-                                oldOwnerId: oldOwnerId,
-                                newOwnerId: assignedUserId,
-                                changedById: assignedUserId, // System assignment
-                                reason: `Auto-assigned via rule: ${rule.name}`
-                            }
-                        });
+                            // Create history record
+                            await prisma.leadHistory.create({
+                                data: {
+                                    leadId: lead.id,
+                                    oldOwnerId: oldOwnerId,
+                                    newOwnerId: assignedUserId,
+                                    changedById: assignedUserId, // System assignment
+                                    reason: `Auto-assigned via rule: ${rule.name}`
+                                }
+                            });
 
-                        // Increment quota tracker
-                        await this.incrementUserLeadCount(assignedUserId);
+                            // Increment quota tracker
+                            await this.incrementUserLeadCount(assignedUserId);
 
-                        // Notify User
-                        this.notifyUser(assignedUserId, lead, organisationId);
+                            // Notify User
+                            this.notifyUser(assignedUserId, lead, organisationId);
+                        }
 
                         console.log(`[DistributionService] Assigned lead to user ${assignedUserId}`);
                         return assignedUserId;
@@ -260,36 +268,38 @@ export const DistributionService = {
                     console.log('[DistributionService] No eligible users found (all at quota). Escalating to manager...');
                     const managerId = await this.findManagerForRule(rule);
                     if (managerId) {
-                        // Get the old owner before updating
-                        const oldOwnerId = lead.assignedToId;
+                        if (lead.id) {
+                            // Get the old owner before updating
+                            const oldOwnerId = lead.assignedToId;
 
-                        // Fetch manager's branch
-                        const manager = await prisma.user.findUnique({
-                            where: { id: managerId },
-                            select: { branchId: true }
-                        });
+                            // Fetch manager's branch
+                            const manager = await prisma.user.findUnique({
+                                where: { id: managerId },
+                                select: { branchId: true }
+                            });
 
-                        await prisma.lead.update({
-                            where: { id: lead.id },
-                            data: { 
-                                assignedToId: managerId,
-                                branchId: manager?.branchId || lead.branchId
-                            }
-                        });
+                            await prisma.lead.update({
+                                where: { id: lead.id },
+                                data: { 
+                                    assignedToId: managerId,
+                                    branchId: manager?.branchId || lead.branchId
+                                }
+                            });
 
-                        // Create history record
-                        await prisma.leadHistory.create({
-                            data: {
-                                leadId: lead.id,
-                                oldOwnerId: oldOwnerId,
-                                newOwnerId: managerId,
-                                changedById: managerId, // System assignment
-                                reason: `Escalated to manager - all users at quota (Rule: ${rule.name})`
-                            }
-                        });
+                            // Create history record
+                            await prisma.leadHistory.create({
+                                data: {
+                                    leadId: lead.id,
+                                    oldOwnerId: oldOwnerId,
+                                    newOwnerId: managerId,
+                                    changedById: managerId, // System assignment
+                                    reason: `Escalated to manager - all users at quota (Rule: ${rule.name})`
+                                }
+                            });
 
-                        // Don't increment quota for manager - they'll manually reassign
-                        this.notifyUser(managerId, lead, organisationId);
+                            // Don't increment quota for manager - they'll manually reassign
+                            this.notifyUser(managerId, lead, organisationId);
+                        }
                         console.log(`[DistributionService] Escalated to manager ${managerId} for manual assignment`);
                         return managerId;
                     }
@@ -303,24 +313,26 @@ export const DistributionService = {
                 const orgAdmin = await this.pickFallbackAdmin(organisationId);
 
                 if (orgAdmin) {
-                    await prisma.lead.update({
-                        where: { id: lead.id },
-                        data: {
-                            assignedToId: orgAdmin.id,
-                            branchId: orgAdmin.branchId || lead.branchId
-                        }
-                    });
+                    if (lead.id) {
+                        await prisma.lead.update({
+                            where: { id: lead.id },
+                            data: {
+                                assignedToId: orgAdmin.id,
+                                branchId: orgAdmin.branchId || lead.branchId
+                            }
+                        });
 
-                    await prisma.leadHistory.create({
-                        data: {
-                            leadId: lead.id,
-                            newOwnerId: orgAdmin.id,
-                            changedById: orgAdmin.id,
-                            reason: 'Auto-assigned to admin (no matching campaign rules found)'
-                        }
-                    });
+                        await prisma.leadHistory.create({
+                            data: {
+                                leadId: lead.id,
+                                newOwnerId: orgAdmin.id,
+                                changedById: orgAdmin.id,
+                                reason: 'Auto-assigned to admin (no matching campaign rules found)'
+                            }
+                        });
 
-                    this.notifyUser(orgAdmin.id, lead, organisationId);
+                        this.notifyUser(orgAdmin.id, lead, organisationId);
+                    }
                     return orgAdmin.id;
                 }
             }
@@ -338,8 +350,19 @@ export const DistributionService = {
      * Supports nested field access like "sourceDetails.campaignName"
      */
     matchesRule(rule: any, lead: any): boolean {
-        const criteria = rule.criteria as any[];
-        if (!criteria || criteria.length === 0) return true;
+        const rawCriteria = rule.criteria as any[];
+        if (!rawCriteria || !Array.isArray(rawCriteria) || rawCriteria.length === 0) return true;
+
+        // Ignore empty/incomplete condition rows (e.g. a blank UI condition row where
+        // value was left as "") so an empty condition acts as "match all leads".
+        const criteria = rawCriteria.filter((c) => {
+            if (!c || typeof c !== 'object' || !c.field) return false;
+            if (c.value === undefined || c.value === null) return false;
+            if (typeof c.value === 'string' && c.value.trim() === '') return false;
+            if (Array.isArray(c.value) && c.value.length === 0) return false;
+            return true;
+        });
+        if (criteria.length === 0) return true;
 
         // Multiple criteria on the SAME field (e.g. three
         // "sourceDetails.campaignName equals X/Y/Z" rows meant as "any of

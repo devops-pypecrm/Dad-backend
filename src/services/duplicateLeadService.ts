@@ -385,6 +385,14 @@ export const DuplicateLeadService = {
                 }
             } else if (updatedLead.assignedToId) {
                 await this.notifyOwner(updatedLead, organisationId);
+            } else {
+                // Existing lead had no owner at all (e.g. an older unassigned import).
+                // Route it through active assignment rules now so repeat enquiries never stay unassigned.
+                const { DistributionService } = await import('./distributionService');
+                const autoAssignedId = await DistributionService.assignLead(updatedLead, organisationId);
+                if (autoAssignedId) {
+                    updatedLead.assignedToId = autoAssignedId;
+                }
             }
 
             // Notify the manager if exists
