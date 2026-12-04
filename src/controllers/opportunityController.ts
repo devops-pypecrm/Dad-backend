@@ -647,17 +647,14 @@ export const updateOpportunity = async (req: Request, res: Response) => {
                     targetApproverId = orgAdmin?.id || null;
                 }
                 if (targetApproverId) {
-                    await prisma.notification.create({
-                        data: {
-                            organisationId: currentOpp.organisationId,
-                            recipientId: targetApproverId,
-                            title: 'Closed Lost Approval Pending',
-                            message: `${requester.firstName || 'A team member'} requested Closed Lost approval for "${opportunity.name}". Reason: ${opportunity.lostReason}`,
-                            type: 'opportunity_lost_approval',
-                            relatedResource: 'Opportunity',
-                            relatedId: opportunity.id,
-                        }
-                    });
+                    const { NotificationService } = await import('../services/notificationService');
+                    await NotificationService.send(
+                        targetApproverId,
+                        'Closed Lost Approval Pending',
+                        `${requester.firstName || 'A team member'} requested Closed Lost approval for "${opportunity.name}". Reason: ${opportunity.lostReason}`,
+                        'warning',
+                        { relatedResource: 'Opportunity', relatedId: opportunity.id }
+                    );
                 }
             } catch (notifErr) {
                 console.error('Failed to send lost approval notification:', notifErr);
@@ -1029,17 +1026,14 @@ export const approveLostOpportunity = async (req: Request, res: Response) => {
         }
 
         if (opp.lostRequestedById) {
-            await prisma.notification.create({
-                data: {
-                    organisationId: opp.organisationId,
-                    recipientId: opp.lostRequestedById,
-                    title: 'Closed Lost Approved',
-                    message: `Your Closed Lost request for "${opp.name}" has been approved.`,
-                    type: 'success',
-                    relatedResource: 'Opportunity',
-                    relatedId: opp.id,
-                },
-            }).catch(() => {});
+            const { NotificationService } = await import('../services/notificationService');
+            await NotificationService.send(
+                opp.lostRequestedById,
+                'Closed Lost Approved',
+                `Your Closed Lost request for "${opp.name}" has been approved.`,
+                'success',
+                { relatedResource: 'Opportunity', relatedId: opp.id }
+            ).catch(() => {});
         }
 
         res.json({ opportunity: updated });
@@ -1089,17 +1083,14 @@ export const rejectLostOpportunity = async (req: Request, res: Response) => {
         });
 
         if (opp.lostRequestedById) {
-            await prisma.notification.create({
-                data: {
-                    organisationId: opp.organisationId,
-                    recipientId: opp.lostRequestedById,
-                    title: 'Closed Lost Rejected',
-                    message: `Your Closed Lost request for "${opp.name}" was rejected${reason ? `: ${reason}` : ''}. Moved back to ${restoreStage}.`,
-                    type: 'warning',
-                    relatedResource: 'Opportunity',
-                    relatedId: opp.id,
-                },
-            }).catch(() => {});
+            const { NotificationService } = await import('../services/notificationService');
+            await NotificationService.send(
+                opp.lostRequestedById,
+                'Closed Lost Rejected',
+                `Your Closed Lost request for "${opp.name}" was rejected${reason ? `: ${reason}` : ''}. Moved back to ${restoreStage}.`,
+                'warning',
+                { relatedResource: 'Opportunity', relatedId: opp.id }
+            ).catch(() => {});
         }
 
         res.json({ opportunity: updated });
