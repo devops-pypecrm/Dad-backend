@@ -1019,7 +1019,7 @@ export const approveLostOpportunity = async (req: Request, res: Response) => {
                         fieldName: 'status',
                         oldValue: syncedLead.status,
                         newValue: 'lost',
-                        changedBy: requester.id,
+                        changedById: requester.id,
                     },
                 });
             }
@@ -1033,7 +1033,7 @@ export const approveLostOpportunity = async (req: Request, res: Response) => {
                 `Your Closed Lost request for "${opp.name}" has been approved.`,
                 'success',
                 { resource: 'Opportunity', id: opp.id }
-            ).catch(() => {});
+            ).catch(() => { });
         }
 
         res.json({ opportunity: updated });
@@ -1090,7 +1090,7 @@ export const rejectLostOpportunity = async (req: Request, res: Response) => {
                 `Your Closed Lost request for "${opp.name}" was rejected${reason ? `: ${reason}` : ''}. Moved back to ${restoreStage}.`,
                 'warning',
                 { resource: 'Opportunity', id: opp.id }
-            ).catch(() => {});
+            ).catch(() => { });
         }
 
         res.json({ opportunity: updated });
