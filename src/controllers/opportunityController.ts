@@ -653,7 +653,7 @@ export const updateOpportunity = async (req: Request, res: Response) => {
                         'Closed Lost Approval Pending',
                         `${requester.firstName || 'A team member'} requested Closed Lost approval for "${opportunity.name}". Reason: ${opportunity.lostReason}`,
                         'warning',
-                        { relatedResource: 'Opportunity', relatedId: opportunity.id }
+                        { resource: 'Opportunity', id: opportunity.id }
                     );
                 }
             } catch (notifErr) {
@@ -1032,7 +1032,7 @@ export const approveLostOpportunity = async (req: Request, res: Response) => {
                 'Closed Lost Approved',
                 `Your Closed Lost request for "${opp.name}" has been approved.`,
                 'success',
-                { relatedResource: 'Opportunity', relatedId: opp.id }
+                { resource: 'Opportunity', id: opp.id }
             ).catch(() => {});
         }
 
@@ -1089,7 +1089,7 @@ export const rejectLostOpportunity = async (req: Request, res: Response) => {
                 'Closed Lost Rejected',
                 `Your Closed Lost request for "${opp.name}" was rejected${reason ? `: ${reason}` : ''}. Moved back to ${restoreStage}.`,
                 'warning',
-                { relatedResource: 'Opportunity', relatedId: opp.id }
+                { resource: 'Opportunity', id: opp.id }
             ).catch(() => {});
         }
 
