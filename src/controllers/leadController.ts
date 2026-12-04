@@ -274,7 +274,7 @@ export const createLead = async (req: express.Request, res: express.Response) =>
 
         // Sanitize Phone (Support scientific notation and international prefixes)
         let cleanPhone = phone.toString();
-        
+
         // Handle scientific notation (e.g., 9.19E+11)
         if (cleanPhone.includes('E+') || cleanPhone.includes('e+')) {
             const num = Number(cleanPhone);
@@ -282,7 +282,7 @@ export const createLead = async (req: express.Request, res: express.Response) =>
                 cleanPhone = num.toLocaleString('fullwide', { useGrouping: false });
             }
         }
-        
+
         // Final digit-only cleaning
         cleanPhone = cleanPhone.replace(/\D/g, '');
 
@@ -337,11 +337,11 @@ export const createLead = async (req: express.Request, res: express.Response) =>
 
             // Hierarchy Check: Only return full lead details if requester has permission
             const visibleUserIds = await getVisibleUserIds(currentUser.id);
-            const hasPermission = 
-                currentUser.isSuperAdmin || 
-                isSuperAdmin(currentUser) || 
-                updatedLead.assignedToId === currentUser.id || 
-                visibleUserIds.includes(updatedLead.assignedToId || '') || 
+            const hasPermission =
+                currentUser.isSuperAdmin ||
+                isSuperAdmin(currentUser) ||
+                updatedLead.assignedToId === currentUser.id ||
+                visibleUserIds.includes(updatedLead.assignedToId || '') ||
                 updatedLead.createdById === currentUser.id ||
                 (updatedLead.createdById && visibleUserIds.includes(updatedLead.createdById) && !updatedLead.assignedToId);
 
@@ -384,7 +384,7 @@ export const createLead = async (req: express.Request, res: express.Response) =>
                 where: { id: orgId },
                 select: { leadStatuses: true }
             });
-            
+
             if (org?.leadStatuses && Array.isArray(org.leadStatuses)) {
                 const statuses = org.leadStatuses as any[];
                 const configuredDefault = statuses.find((s) => s.isDefault);
@@ -392,7 +392,7 @@ export const createLead = async (req: express.Request, res: express.Response) =>
                     leadStatus = configuredDefault.id;
                 }
             }
-            
+
             // Final Fallback
             if (!leadStatus) leadStatus = 'new';
         }
@@ -600,7 +600,7 @@ export const getLeadById = async (req: express.Request, res: express.Response) =
         // 2. Hierarchy Visibility scoping
         if (!user.isSuperAdmin && !isSuperAdmin(user) && user.role !== 'admin') {
             const visibleUserIds = await getVisibleUserIds(user.id);
-            
+
             const orConditions: any[] = [
                 { assignedToId: { in: visibleUserIds } }, // Assigned to self or any subordinate/branch user
                 { createdById: user.id },                // Created by the user (always visible)
@@ -771,7 +771,7 @@ export const updateLead = async (req: express.Request, res: express.Response) =>
         // Phone Sanitization & Country Detection
         if (updates.phone) {
             let cleanPhone = updates.phone.toString();
-            
+
             // Handle scientific notation
             if (cleanPhone.includes('E+') || cleanPhone.includes('e+')) {
                 const num = Number(cleanPhone);
@@ -779,7 +779,7 @@ export const updateLead = async (req: express.Request, res: express.Response) =>
                     cleanPhone = num.toLocaleString('fullwide', { useGrouping: false });
                 }
             }
-            
+
             updates.phone = cleanPhone.replace(/\D/g, '');
 
             // Detect country if not provided or explicitly requested.
@@ -809,7 +809,7 @@ export const updateLead = async (req: express.Request, res: express.Response) =>
                 false,
                 updates.phoneCountryCode || currentLead.phoneCountryCode
             );
-            
+
             if (duplicateCheck.isDuplicate && duplicateCheck.existingLead && duplicateCheck.existingLead.id !== currentLead.id) {
                 return res.status(400).json({
                     message: `A lead with this ${duplicateCheck.matchedBy} already exists in this branch.`
@@ -836,10 +836,10 @@ export const updateLead = async (req: express.Request, res: express.Response) =>
                 entityId: leadId,
                 actorId: requester.id,
                 organisationId: currentLead.organisationId,
-                details: { 
+                details: {
                     name: `${currentLead.firstName} ${currentLead.lastName || ''}`.trim(),
-                    oldStatus: currentLead.status, 
-                    newStatus: updates.status 
+                    oldStatus: currentLead.status,
+                    newStatus: updates.status
                 }
             });
 
@@ -853,17 +853,32 @@ export const updateLead = async (req: express.Request, res: express.Response) =>
                     changedById: requester.id,
                     reason: req.body.reason || 'Manual Status Update'
                 }
-            }).catch(() => {});
+            }).catch(() => { });
 
-            // Meta Conversion API: Send event for every lead status change (built-in or custom)
-            // so Meta's algorithm receives full-funnel signals across all org statuses.
+            // Meta Conversion API: Down-funnel Lead Quality Events
+            // This trains Meta's algorithm to find high-quality leads, not just cheap ones.
             import('../services/metaConversionService').then(({ MetaConversionService }) => {
-                MetaConversionService.sendLeadStatusEvent(
-                    currentLead.organisationId,
-                    currentLead,
-                    updates.status,
-                    currentLead.status
-                );
+                let eventName = '';
+                if (updates.status === 'qualified') eventName = 'Lead_Qualified';
+                else if (updates.status === 'converted') eventName = 'Lead_Converted';
+                else if (updates.status === 'lost' || updates.status === 'rejected') eventName = 'Lead_Disqualified';
+
+                if (eventName) {
+                    MetaConversionService.sendEvent(currentLead.organisationId, {
+                        eventName,
+                        userData: {
+                            email: currentLead.email,
+                            phone: currentLead.phone,
+                            firstName: currentLead.firstName,
+                            lastName: currentLead.lastName,
+                            externalId: currentLead.id,
+                        },
+                        customData: {
+                            lead_status: updates.status,
+                            previous_status: currentLead.status
+                        }
+                    }, currentLead.branchId);
+                }
             }).catch(console.error);
         }
 
@@ -1450,7 +1465,7 @@ export const createBulkLeads = async (req: express.Request, res: express.Respons
                 // Robust Status and Stage Resolution for Bulk Creation
                 const csvStatus = (l.status || l.Status || '').toString().trim().toLowerCase();
                 const csvStage = (l.stage || l.Stage || '').toString().trim().toLowerCase();
-                
+
                 let finalStatus = 'new';
                 let finalStage = null;
 
@@ -1628,7 +1643,7 @@ export const bulkAssignLeads = async (req: express.Request, res: express.Respons
         // Update leads
         const result = await prisma.lead.updateMany({
             where: { id: { in: leadIds } },
-            data: { 
+            data: {
                 assignedToId: assignedTo,
                 teamId: newOwner?.teamId || null,
                 branchId: newOwner?.branchId || null
@@ -1701,7 +1716,7 @@ export const convertLead = async (req: express.Request, res: express.Response) =
 
         const { dealName, amount, accountId, accountName, contactName, stage, paymentType, paidAmount, installments, lostReason } = req.body;
         const user = (req as any).user;
-        
+
         // Initial org check for the converting user
         const userOrgId = getOrgId(user);
         if (!userOrgId && !user.isSuperAdmin) return res.status(400).json({ message: 'No organisation context' });
@@ -1717,8 +1732,8 @@ export const convertLead = async (req: express.Request, res: express.Response) =
 
         // CRITICAL: Block conversion if no products
         if (!lead.products || lead.products.length === 0) {
-            return res.status(400).json({ 
-                message: 'Please add at least one product before converting this lead to an opportunity.' 
+            return res.status(400).json({
+                message: 'Please add at least one product before converting this lead to an opportunity.'
             });
         }
 
@@ -1771,7 +1786,7 @@ export const convertLead = async (req: express.Request, res: express.Response) =
 
         // Use lead's organisationId to ensure deal stays in correct tenant
         const orgId = (lead.organisationId || userOrgId) as string;
-        
+
         // 0. Limit Check
         const org = lead.organisation;
         /*
@@ -1957,13 +1972,6 @@ export const convertLead = async (req: express.Request, res: express.Response) =
 
             return { account, contact, opportunity, lead: updatedLead, migratedProducts: leadProducts.length };
         });
-
-        // Meta Conversion API: Emit lead status change on conversion (converted / won / lost)
-        if (result.lead.status !== lead.status) {
-            import('../services/metaConversionService').then(({ MetaConversionService }) => {
-                MetaConversionService.sendLeadStatusEvent(orgId, lead, result.lead.status, lead.status);
-            }).catch(console.error);
-        }
 
         // Audit Log for conversion
         try {

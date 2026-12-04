@@ -62,8 +62,8 @@ export const createInteractionGeneric = async (req: Request, res: Response) => {
             if (!description || description.trim() === '') {
                 const bestSecs = resolveBestDurationSeconds(data);
                 if (bestSecs > 0) {
-                    data.description = formatCallDurationDescription(bestSecs, { 
-                        isCarrierVerified: !!data.hardwareDuration 
+                    data.description = formatCallDurationDescription(bestSecs, {
+                        isCarrierVerified: !!data.hardwareDuration
                     });
                 }
             }
@@ -106,8 +106,8 @@ export const createInteractionGeneric = async (req: Request, res: Response) => {
                 ].filter(Boolean)));
 
                 const matchedLead = await prisma.lead.findFirst({
-                    where: { 
-                        organisationId: orgId, 
+                    where: {
+                        organisationId: orgId,
                         isDeleted: false,
                         OR: [
                             { phone: { in: variations } },
@@ -132,7 +132,7 @@ export const createInteractionGeneric = async (req: Request, res: Response) => {
                         },
                         select: { id: true }
                     });
-                    
+
                     if (matchedContact) {
                         data.contact = { connect: { id: matchedContact.id } };
                     }
@@ -147,13 +147,13 @@ export const createInteractionGeneric = async (req: Request, res: Response) => {
             const settings = await prisma.callSettings.findUnique({
                 where: { organisationId: orgId }
             });
-            
+
             // If settings missing or null, default to true (to match previous behavior)
             const canSync = settings?.syncNonCrmContacts ?? true;
 
             if (!canSync) {
-                return res.status(400).json({ 
-                    message: 'Contact synchronization is disabled. Interactions can only be logged for existing Leads or Contacts.' 
+                return res.status(400).json({
+                    message: 'Contact synchronization is disabled. Interactions can only be logged for existing Leads or Contacts.'
                 });
             }
         }
@@ -181,11 +181,11 @@ export const createInteractionGeneric = async (req: Request, res: Response) => {
 
                 await prisma.lead.update({
                     where: { id: lead },
-                    data: { 
+                    data: {
                         lastContactDate: interaction.date,
                         ...(newStatus ? { status: newStatus } : {})
                     }
-                }).catch(() => {});
+                }).catch(() => { });
 
                 if (newStatus) {
                     await prisma.leadHistory.create({
@@ -197,17 +197,14 @@ export const createInteractionGeneric = async (req: Request, res: Response) => {
                             changedById: user.id,
                             reason: 'Auto-updated via Manual Interaction Logging'
                         }
-                    }).catch(() => {});
-                    import('../services/metaConversionService').then(({ MetaConversionService }) => {
-                        MetaConversionService.sendLeadStatusEvent(interaction.organisationId, lead, newStatus, 'new');
-                    }).catch(console.error);
+                    }).catch(() => { });
                 }
             }
             if (contact) {
                 await prisma.contact.update({
                     where: { id: contact },
                     data: { lastActivity: interaction.date }
-                }).catch(() => {});
+                }).catch(() => { });
             }
         }
 
@@ -300,8 +297,8 @@ export const getLeadInteractions = async (req: Request, res: Response) => {
         }
 
         const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
-        const where: any = { 
-            leadId, 
+        const where: any = {
+            leadId,
             isDeleted: false,
             OR: [
                 { callStatus: { not: 'initiated' } },
@@ -526,9 +523,9 @@ export const logQuickInteraction = async (req: Request, res: Response) => {
             action: 'LOG_QUICK_INTERACTION',
             entity: 'Interaction',
             entityId: interaction.id,
-            details: { 
-                type, 
-                name: `${lead.firstName} ${lead.lastName || ''}`.trim() 
+            details: {
+                type,
+                name: `${lead.firstName} ${lead.lastName || ''}`.trim()
             }
         });
 

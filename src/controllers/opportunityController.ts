@@ -493,7 +493,7 @@ export const updateOpportunity = async (req: Request, res: Response) => {
         if (opportunityUpdates.owner && typeof opportunityUpdates.owner === 'string') {
             opportunityUpdates.owner = { connect: { id: opportunityUpdates.owner } };
         }
-        
+
         // Parse closeDate string to Date object
         if (opportunityUpdates.closeDate !== undefined) {
             opportunityUpdates.closeDate = opportunityUpdates.closeDate ? new Date(opportunityUpdates.closeDate) : null;
@@ -503,6 +503,8 @@ export const updateOpportunity = async (req: Request, res: Response) => {
         const currentOpp = await prisma.opportunity.findUnique({ where: { id: oppId } });
         if (!currentOpp) return res.status(404).json({ message: 'Opportunity not found' });
 
+        const requester = (req as any).user;
+
         // Add validation to prevent moving out of terminal stages
         const isClosingNow = opportunityUpdates.stage && opportunityUpdates.stage !== currentOpp.stage &&
             (opportunityUpdates.stage === 'closed_won' || opportunityUpdates.stage === 'closed_lost');
@@ -511,6 +513,45 @@ export const updateOpportunity = async (req: Request, res: Response) => {
                 return res.status(400).json({
                     message: `Opportunity is already ${currentOpp.stage === 'closed_won' ? 'Won' : 'Lost'} and cannot be moved to another stage.`
                 });
+            }
+        }
+
+        // Mandatory lostReason + hierarchy approval when moving to closed_lost
+        let pendingLostApproval = false;
+        let approverIdToNotify: string | null = null;
+        if (isClosingNow && opportunityUpdates.stage === 'closed_lost') {
+            const trimmedReason = typeof opportunityUpdates.lostReason === 'string' ? opportunityUpdates.lostReason.trim() : '';
+            if (trimmedReason.length < 5) {
+                return res.status(400).json({
+                    message: 'A loss reason / explanation (at least 5 characters) is required when closing an opportunity as Lost.'
+                });
+            }
+            opportunityUpdates.lostReason = trimmedReason;
+
+            const requesterUser = await prisma.user.findUnique({
+                where: { id: requester.id },
+                select: { id: true, reportsToId: true, role: true, firstName: true, lastName: true }
+            });
+            const hasManagerAbove = Boolean(requesterUser?.reportsToId && requesterUser.reportsToId !== requester.id);
+            const needsApproval = hasManagerAbove || !['admin', 'super_admin'].includes(requester.role);
+
+            if (needsApproval) {
+                pendingLostApproval = true;
+                approverIdToNotify = requesterUser?.reportsToId || null;
+                opportunityUpdates.lostApprovalStatus = 'pending';
+                opportunityUpdates.lostRequestedById = requester.id;
+                opportunityUpdates.lostRequestedAt = new Date();
+                opportunityUpdates.lostPreviousStage = currentOpp.stage;
+                opportunityUpdates.lostApprovedById = null;
+                opportunityUpdates.lostApprovedAt = null;
+                opportunityUpdates.lostRejectionReason = null;
+            } else {
+                opportunityUpdates.lostApprovalStatus = 'approved';
+                opportunityUpdates.lostRequestedById = requester.id;
+                opportunityUpdates.lostRequestedAt = new Date();
+                opportunityUpdates.lostPreviousStage = currentOpp.stage;
+                opportunityUpdates.lostApprovedById = requester.id;
+                opportunityUpdates.lostApprovedAt = new Date();
             }
         }
 
@@ -558,7 +599,6 @@ export const updateOpportunity = async (req: Request, res: Response) => {
             await CustomFieldValidationService.validateFields('Opportunity', currentOpp.organisationId, opportunityUpdates.customFields);
         }
 
-        const requester = (req as any).user;
         const whereObj: any = { id: oppId };
         if (requester.role !== 'super_admin') {
             const orgId = getOrgId(requester);
@@ -595,12 +635,41 @@ export const updateOpportunity = async (req: Request, res: Response) => {
             }).catch(console.error);
         }
 
-        // Back-sync the outcome onto the originating Lead when this opportunity closes.
+        // Notify manager above in hierarchy if Closed Lost requires approval
+        if (pendingLostApproval) {
+            try {
+                let targetApproverId = approverIdToNotify;
+                if (!targetApproverId) {
+                    const orgAdmin = await prisma.user.findFirst({
+                        where: { organisationId: currentOpp.organisationId, role: 'admin', isActive: true, id: { not: requester.id } },
+                        select: { id: true }
+                    });
+                    targetApproverId = orgAdmin?.id || null;
+                }
+                if (targetApproverId) {
+                    await prisma.notification.create({
+                        data: {
+                            organisationId: currentOpp.organisationId,
+                            recipientId: targetApproverId,
+                            title: 'Closed Lost Approval Pending',
+                            message: `${requester.firstName || 'A team member'} requested Closed Lost approval for "${opportunity.name}". Reason: ${opportunity.lostReason}`,
+                            type: 'opportunity_lost_approval',
+                            relatedResource: 'Opportunity',
+                            relatedId: opportunity.id,
+                        }
+                    });
+                }
+            } catch (notifErr) {
+                console.error('Failed to send lost approval notification:', notifErr);
+            }
+        }
+
+        // Back-sync the outcome onto the originating Lead when this opportunity closes (only after approved for closed_lost).
         // convertLead sets Lead.status to 'converted' for a still-open opportunity; once it's
         // later closed won/lost, the lead should reflect that instead of staying 'converted'.
         if (
             opportunity.leadId &&
-            (opportunityUpdates.stage === 'closed_won' || opportunityUpdates.stage === 'closed_lost')
+            (opportunityUpdates.stage === 'closed_won' || (opportunityUpdates.stage === 'closed_lost' && !pendingLostApproval))
         ) {
             const newLeadStatus = opportunityUpdates.stage === 'closed_won' ? 'won' : 'lost';
             const syncedLead = await prisma.lead.findFirst({
@@ -627,14 +696,6 @@ export const updateOpportunity = async (req: Request, res: Response) => {
                         reason: `Opportunity closed as ${newLeadStatus === 'won' ? 'Won' : 'Lost'}`
                     }
                 });
-                import('../services/metaConversionService').then(({ MetaConversionService }) => {
-                    MetaConversionService.sendLeadStatusEvent(
-                        opportunity.organisationId,
-                        syncedLead.id,
-                        newLeadStatus,
-                        syncedLead.status
-                    );
-                }).catch(console.error);
             }
         }
 
@@ -858,6 +919,190 @@ export const deleteOpportunity = async (req: Request, res: Response) => {
         }
 
         res.json({ message: 'Opportunity deleted' });
+    } catch (error) {
+        res.status(500).json({ message: (error as Error).message });
+    }
+};
+
+// GET /api/opportunities/lost-approvals — Pending Closed Lost approvals for the manager just above in hierarchy (or admin)
+export const getPendingLostApprovals = async (req: Request, res: Response) => {
+    try {
+        const requester = (req as any).user;
+        const orgId = getOrgId(requester);
+        if (!orgId) return res.status(403).json({ message: 'No organisation' });
+
+        const isAdmin = requester.role === 'admin' || requester.role === 'super_admin' || requester.isSuperAdmin;
+
+        const pendingOpps = await prisma.opportunity.findMany({
+            where: {
+                organisationId: orgId,
+                isDeleted: false,
+                stage: 'closed_lost',
+                lostApprovalStatus: 'pending',
+            },
+            include: {
+                account: { select: { id: true, name: true } },
+                owner: { select: { id: true, firstName: true, lastName: true, email: true, reportsToId: true } },
+            },
+            orderBy: { lostRequestedAt: 'desc' },
+        });
+
+        // Look up the requester user (the person who tried to close it) so we can match reportsToId
+        const requesterIds = Array.from(new Set(pendingOpps.map((o) => o.lostRequestedById).filter(Boolean) as string[]));
+        const requesters = requesterIds.length
+            ? await prisma.user.findMany({
+                where: { id: { in: requesterIds } },
+                select: { id: true, firstName: true, lastName: true, email: true, reportsToId: true },
+            })
+            : [];
+        const reqMap = new Map(requesters.map((u) => [u.id, u]));
+
+        const enriched = pendingOpps
+            .map((o) => ({
+                ...o,
+                lostRequestedBy: o.lostRequestedById ? reqMap.get(o.lostRequestedById) || null : null,
+            }))
+            .filter((o) => {
+                if (isAdmin) return true;
+                const reqUser = o.lostRequestedBy;
+                return reqUser?.reportsToId === requester.id;
+            });
+
+        res.json({ opportunities: enriched });
+    } catch (error) {
+        res.status(500).json({ message: (error as Error).message });
+    }
+};
+
+// POST /api/opportunities/:id/approve-lost
+export const approveLostOpportunity = async (req: Request, res: Response) => {
+    try {
+        const requester = (req as any).user;
+        const orgId = getOrgId(requester);
+        if (!orgId) return res.status(403).json({ message: 'No organisation' });
+
+        const opp = await prisma.opportunity.findFirst({
+            where: { id: req.params.id, organisationId: orgId, isDeleted: false },
+        });
+        if (!opp) return res.status(404).json({ message: 'Opportunity not found' });
+        if (opp.lostApprovalStatus !== 'pending') {
+            return res.status(400).json({ message: 'This opportunity is not pending Closed Lost approval.' });
+        }
+
+        const isAdmin = requester.role === 'admin' || requester.role === 'super_admin' || requester.isSuperAdmin;
+        if (!isAdmin) {
+            const reqUser = opp.lostRequestedById
+                ? await prisma.user.findUnique({ where: { id: opp.lostRequestedById }, select: { reportsToId: true } })
+                : null;
+            if (!reqUser || reqUser.reportsToId !== requester.id) {
+                return res.status(403).json({ message: 'Only the manager directly above in hierarchy or an admin can approve this.' });
+            }
+        }
+
+        const updated = await prisma.opportunity.update({
+            where: { id: opp.id },
+            data: {
+                lostApprovalStatus: 'approved',
+                lostApprovedById: requester.id,
+                lostApprovedAt: new Date(),
+                leadStatus: 'lost',
+            },
+        });
+
+        if (opp.leadId) {
+            const syncedLead = await prisma.lead.findFirst({
+                where: { id: opp.leadId, status: 'converted' },
+                select: { id: true, status: true },
+            });
+            if (syncedLead) {
+                await prisma.lead.update({ where: { id: syncedLead.id }, data: { status: 'lost' } });
+                await prisma.leadHistory.create({
+                    data: {
+                        leadId: syncedLead.id,
+                        fieldName: 'status',
+                        oldValue: syncedLead.status,
+                        newValue: 'lost',
+                        changedBy: requester.id,
+                    },
+                });
+            }
+        }
+
+        if (opp.lostRequestedById) {
+            await prisma.notification.create({
+                data: {
+                    organisationId: opp.organisationId,
+                    recipientId: opp.lostRequestedById,
+                    title: 'Closed Lost Approved',
+                    message: `Your Closed Lost request for "${opp.name}" has been approved.`,
+                    type: 'success',
+                    relatedResource: 'Opportunity',
+                    relatedId: opp.id,
+                },
+            }).catch(() => {});
+        }
+
+        res.json({ opportunity: updated });
+    } catch (error) {
+        res.status(500).json({ message: (error as Error).message });
+    }
+};
+
+// POST /api/opportunities/:id/reject-lost
+export const rejectLostOpportunity = async (req: Request, res: Response) => {
+    try {
+        const requester = (req as any).user;
+        const orgId = getOrgId(requester);
+        if (!orgId) return res.status(403).json({ message: 'No organisation' });
+
+        const opp = await prisma.opportunity.findFirst({
+            where: { id: req.params.id, organisationId: orgId, isDeleted: false },
+        });
+        if (!opp) return res.status(404).json({ message: 'Opportunity not found' });
+        if (opp.lostApprovalStatus !== 'pending') {
+            return res.status(400).json({ message: 'This opportunity is not pending Closed Lost approval.' });
+        }
+
+        const isAdmin = requester.role === 'admin' || requester.role === 'super_admin' || requester.isSuperAdmin;
+        if (!isAdmin) {
+            const reqUser = opp.lostRequestedById
+                ? await prisma.user.findUnique({ where: { id: opp.lostRequestedById }, select: { reportsToId: true } })
+                : null;
+            if (!reqUser || reqUser.reportsToId !== requester.id) {
+                return res.status(403).json({ message: 'Only the manager directly above in hierarchy or an admin can reject this.' });
+            }
+        }
+
+        const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+        const restoreStage = opp.lostPreviousStage || 'negotiation';
+
+        const updated = await prisma.opportunity.update({
+            where: { id: opp.id },
+            data: {
+                stage: restoreStage,
+                lostApprovalStatus: 'rejected',
+                lostRejectionReason: reason || null,
+                lostApprovedById: requester.id,
+                lostApprovedAt: new Date(),
+                leadStatus: 'converted',
+            },
+        });
+
+        if (opp.lostRequestedById) {
+            await prisma.notification.create({
+                data: {
+                    organisationId: opp.organisationId,
+                    recipientId: opp.lostRequestedById,
+                    title: 'Closed Lost Rejected',
+                    message: `Your Closed Lost request for "${opp.name}" was rejected${reason ? `: ${reason}` : ''}. Moved back to ${restoreStage}.`,
+                    type: 'warning',
+                    relatedResource: 'Opportunity',
+                    relatedId: opp.id,
+                },
+            }).catch(() => {});
+        }
+
+        res.json({ opportunity: updated });
     } catch (error) {
         res.status(500).json({ message: (error as Error).message });
     }

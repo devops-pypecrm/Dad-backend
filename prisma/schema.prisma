@@ -610,7 +610,14 @@ model Opportunity {
   lead            Lead?           @relation("LeadToOpportunity", fields: [leadId], references: [id])
   pipelineId      String?
   pipeline        Pipeline?       @relation(fields: [pipelineId], references: [id])
-  lostReason      String?
+  lostReason          String?
+  lostApprovalStatus  String?         // 'pending' | 'approved' | 'rejected'
+  lostRequestedById   String?
+  lostRequestedAt     DateTime?
+  lostPreviousStage   String?
+  lostApprovedById    String?
+  lostApprovedAt      DateTime?
+  lostRejectionReason String?
   emiSchedule     EMISchedule?
   paymentRecords  PaymentRecord[]
   leadStatus      String?

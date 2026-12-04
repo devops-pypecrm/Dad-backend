@@ -318,7 +318,7 @@ export const updateLeadEnhanced = async (req: Request, res: Response) => {
                 organisationId || '',
                 existingLead.branchId || undefined
             );
-            
+
             if (duplicateCheck.isDuplicate && duplicateCheck.existingLead && duplicateCheck.existingLead.id !== leadId) {
                 logger.warn('Attempted to update lead with duplicate phone', 'LEADS', userId, organisationId || undefined, { phone: sanitizedData.phone, leadId });
                 return ResponseHandler.validationError(res, `A lead with this phone number already exists in this branch`);
@@ -347,17 +347,6 @@ export const updateLeadEnhanced = async (req: Request, res: Response) => {
                 logger.info('Lead status change workflows triggered', 'LEADS', userId, organisationId || undefined, { leadId, oldStatus: existingLead.status, newStatus: sanitizedData.status });
             } catch (error) {
                 logger.error('Lead workflow trigger failed', error, 'LEADS', userId, organisationId || undefined, { leadId });
-            }
-
-            if (organisationId) {
-                import('../services/metaConversionService').then(({ MetaConversionService }) => {
-                    MetaConversionService.sendLeadStatusEvent(
-                        organisationId,
-                        updatedLead,
-                        sanitizedData.status,
-                        existingLead.status
-                    );
-                }).catch(console.error);
             }
         }
 

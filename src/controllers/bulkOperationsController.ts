@@ -90,26 +90,26 @@ export const bulkLeadOperations = async (req: Request, res: Response) => {
 
         // Reassign all associated records like single-lead and bulkAssignLeads do
         await Promise.all([
-            prisma.opportunity.updateMany({
-                where: { leadId: { in: leadIds }, isDeleted: false },
-                data: { ownerId: data.assignedToId }
-            }),
-            prisma.account.updateMany({
-                where: { leadId: { in: leadIds }, isDeleted: false },
-                data: { ownerId: data.assignedToId }
-            }),
-            prisma.contact.updateMany({
-                where: { leadId: { in: leadIds }, isDeleted: false },
-                data: { ownerId: data.assignedToId }
-            }),
-            prisma.followUp.updateMany({
-                where: { leadId: { in: leadIds }, isDeleted: false, status: { notIn: ['completed', 'deferred'] } },
-                data: { assignedToId: data.assignedToId }
-            }),
-            prisma.task.updateMany({
-                where: { leadId: { in: leadIds }, isDeleted: false, status: { notIn: ['completed'] } },
-                data: { assignedToId: data.assignedToId }
-            })
+          prisma.opportunity.updateMany({
+            where: { leadId: { in: leadIds }, isDeleted: false },
+            data: { ownerId: data.assignedToId }
+          }),
+          prisma.account.updateMany({
+            where: { leadId: { in: leadIds }, isDeleted: false },
+            data: { ownerId: data.assignedToId }
+          }),
+          prisma.contact.updateMany({
+            where: { leadId: { in: leadIds }, isDeleted: false },
+            data: { ownerId: data.assignedToId }
+          }),
+          prisma.followUp.updateMany({
+            where: { leadId: { in: leadIds }, isDeleted: false, status: { notIn: ['completed', 'deferred'] } },
+            data: { assignedToId: data.assignedToId }
+          }),
+          prisma.task.updateMany({
+            where: { leadId: { in: leadIds }, isDeleted: false, status: { notIn: ['completed'] } },
+            data: { assignedToId: data.assignedToId }
+          })
         ]);
 
         await logAudit({
@@ -150,16 +150,7 @@ export const bulkLeadOperations = async (req: Request, res: Response) => {
         // (this bulk path used to write no LeadHistory, so the change was invisible per lead).
         const leadsBeforeStatus = await prisma.lead.findMany({
           where: { id: { in: leadIds }, organisationId, isDeleted: false },
-          select: {
-            id: true,
-            status: true,
-            email: true,
-            phone: true,
-            firstName: true,
-            lastName: true,
-            branchId: true,
-            sourceDetails: true
-          }
+          select: { id: true, status: true }
         });
 
         result = await prisma.lead.updateMany({
@@ -186,10 +177,6 @@ export const bulkLeadOperations = async (req: Request, res: Response) => {
               reason: 'Bulk status update'
             }))
           }).catch((err: unknown) => logger.error('Failed to write bulk status history', err, 'BULK_LEADS', userId, organisationId));
-
-          import('../services/metaConversionService').then(({ MetaConversionService }) => {
-            MetaConversionService.sendLeadStatusEvents(organisationId, statusChanged, data.status);
-          }).catch(console.error);
         }
 
         const fromCounts: Record<string, number> = {};

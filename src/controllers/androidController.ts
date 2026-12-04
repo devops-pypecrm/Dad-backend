@@ -178,9 +178,9 @@ export const getAndroidLeads = async (req: Request, res: Response) => {
                     };
                 });
 
-                const responseData = { 
-                    leads: leads.map(l => ({ ...l, type: 'lead' })), 
-                    contacts: normalizedContacts 
+                const responseData = {
+                    leads: leads.map(l => ({ ...l, type: 'lead' })),
+                    contacts: normalizedContacts
                 };
 
                 // Store in cache
@@ -267,7 +267,7 @@ export const uploadCallRecording = async (req: Request, res: Response) => {
 
         console.log(`[AndroidUpload] Incoming request: phone=${phoneNumber}, leadId=${leadId}, duration=${duration}, type=${callType}, hasFile=${!!file}`);
         if (!file && req.body.audio) {
-             console.warn('[AndroidUpload] WARNING: Found audio in body but NOT as req.file. Possible field name mismatch? Expected "audio".');
+            console.warn('[AndroidUpload] WARNING: Found audio in body but NOT as req.file. Possible field name mismatch? Expected "audio".');
         }
 
         // Re-encode to AAC/.m4a so this recording is guaranteed playable in
@@ -303,396 +303,197 @@ export const uploadCallRecording = async (req: Request, res: Response) => {
             let targetContactId = null;
             let finalPhone = phoneNumber;
 
-        // Fallback: Try to find matched CRM entity (Lead or Contact) by phone number
-        let matchedEntity: { id: string; type: 'lead' | 'contact'; phone?: string } | null = null;
-        if (phoneNumber) {
-            const cleanPhone = phoneNumber.replace(/[^0-9]/g, '');
-            const last10 = cleanPhone.slice(-10);
-            
-            if (last10.length > 0) {
-                const variations = Array.from(new Set([
-                    last10,
-                    `+91${last10}`,
-                    `91${last10}`,
-                    `0${last10}`,
-                    cleanPhone,
-                    phoneNumber
-                ].filter(Boolean)));
+            // Fallback: Try to find matched CRM entity (Lead or Contact) by phone number
+            let matchedEntity: { id: string; type: 'lead' | 'contact'; phone?: string } | null = null;
+            if (phoneNumber) {
+                const cleanPhone = phoneNumber.replace(/[^0-9]/g, '');
+                const last10 = cleanPhone.slice(-10);
 
-                const lead = await prisma.lead.findFirst({
-                    where: {
-                        organisationId: user.organisationId,
-                        isDeleted: false,
-                        OR: [
-                            { phone: { in: variations } },
-                            { secondaryPhone: { in: variations } }
-                        ]
-                    },
-                    select: { id: true, phone: true }
-                });
+                if (last10.length > 0) {
+                    const variations = Array.from(new Set([
+                        last10,
+                        `+91${last10}`,
+                        `91${last10}`,
+                        `0${last10}`,
+                        cleanPhone,
+                        phoneNumber
+                    ].filter(Boolean)));
 
-                if (lead) {
-                    matchedEntity = { id: lead.id, type: 'lead', phone: lead.phone || undefined };
-                } else {
-                    const contact = await prisma.contact.findFirst({
+                    const lead = await prisma.lead.findFirst({
                         where: {
                             organisationId: user.organisationId,
                             isDeleted: false,
                             OR: [
-                                { phones: { path: ['$[*]'], string_contains: last10 } },
-                                { phones: { string_contains: last10 } }
+                                { phone: { in: variations } },
+                                { secondaryPhone: { in: variations } }
                             ]
                         },
-                        select: { id: true }
+                        select: { id: true, phone: true }
                     });
-                    if (contact) {
-                        matchedEntity = { id: contact.id, type: 'contact' };
+
+                    if (lead) {
+                        matchedEntity = { id: lead.id, type: 'lead', phone: lead.phone || undefined };
+                    } else {
+                        const contact = await prisma.contact.findFirst({
+                            where: {
+                                organisationId: user.organisationId,
+                                isDeleted: false,
+                                OR: [
+                                    { phones: { path: ['$[*]'], string_contains: last10 } },
+                                    { phones: { string_contains: last10 } }
+                                ]
+                            },
+                            select: { id: true }
+                        });
+                        if (contact) {
+                            matchedEntity = { id: contact.id, type: 'contact' };
+                        }
                     }
                 }
             }
-        }
 
-        if (!targetLeadId && matchedEntity) {
-            if (matchedEntity.type === 'lead') {
+            if (!targetLeadId && matchedEntity) {
+                if (matchedEntity.type === 'lead') {
+                    targetLeadId = matchedEntity.id;
+                    finalPhone = matchedEntity.phone || phoneNumber;
+                    console.log(`[AndroidUpload] Found CRM Lead matching phone: ${targetLeadId}`);
+                } else {
+                    targetContactId = matchedEntity.id;
+                    console.log(`[AndroidUpload] Found CRM Contact matching phone: ${targetContactId}`);
+                }
+            } else if (targetLeadId && matchedEntity && matchedEntity.type === 'lead' && targetLeadId !== matchedEntity.id) {
+                console.warn(`[AndroidUpload] Mismatch: App sent leadId=${targetLeadId}, but phone matches leadId=${matchedEntity.id}. Overriding.`);
                 targetLeadId = matchedEntity.id;
                 finalPhone = matchedEntity.phone || phoneNumber;
-                console.log(`[AndroidUpload] Found CRM Lead matching phone: ${targetLeadId}`);
-            } else {
-                targetContactId = matchedEntity.id;
-                console.log(`[AndroidUpload] Found CRM Contact matching phone: ${targetContactId}`);
-            }
-        } else if (targetLeadId && matchedEntity && matchedEntity.type === 'lead' && targetLeadId !== matchedEntity.id) {
-            console.warn(`[AndroidUpload] Mismatch: App sent leadId=${targetLeadId}, but phone matches leadId=${matchedEntity.id}. Overriding.`);
-            targetLeadId = matchedEntity.id;
-            finalPhone = matchedEntity.phone || phoneNumber;
-        } else if (targetLeadId && matchedEntity && matchedEntity.type === 'contact') {
-            // App sent leadId, but phone belongs to a Contact. Link Contact, unlink Lead.
-            console.warn(`[AndroidUpload] Mismatch: App sent leadId=${targetLeadId}, but phone matches Contact ID=${matchedEntity.id}. Overriding.`);
-            targetLeadId = null;
-            targetContactId = matchedEntity.id;
-        } else if (targetLeadId && !matchedEntity && phoneNumber) {
-            // App sent a leadId, but no lead matches this phone in DB. 
-            // Check if the provided leadId is a "ghost" (no phone number).
-            const providedLead = await prisma.lead.findUnique({
-                where: { id: targetLeadId },
-                select: { phone: true, firstName: true }
-            });
-
-            if (providedLead && (!providedLead.phone || providedLead.phone.trim() === '')) {
-                console.warn(`[AndroidUpload] Strict Unlink: App sent ghost leadId=${targetLeadId} (${providedLead.firstName}) for unknown phone ${phoneNumber}. Unlinking.`);
+            } else if (targetLeadId && matchedEntity && matchedEntity.type === 'contact') {
+                // App sent leadId, but phone belongs to a Contact. Link Contact, unlink Lead.
+                console.warn(`[AndroidUpload] Mismatch: App sent leadId=${targetLeadId}, but phone matches Contact ID=${matchedEntity.id}. Overriding.`);
                 targetLeadId = null;
-            }
-        }
-
-        // The audio was already written to disk by multer/transcode before
-        // any of the checks below — delete it on every early exit, or each
-        // rejected/dropped upload leaves an orphaned recording behind.
-        const discardStoredFile = () => {
-            if (storedFilePath) fs.promises.unlink(storedFilePath).catch(() => {});
-        };
-
-        if (!targetLeadId && !targetContactId && !phoneNumber) {
-            console.error(`[AndroidUpload] Upload failed: No leadId/contactId and no phoneNumber`);
-            discardStoredFile();
-            return res.status(400).json({ error: 'leadId, contactId or phoneNumber is required' });
-        }
-
-        // 1. Fetch Call Settings to check if non-CRM sync is allowed
-        const settings = await prisma.callSettings.findUnique({
-            where: { organisationId: user.organisationId }
-        });
-        const canSyncUnknown = settings ? settings.syncNonCrmContacts : true; // Default to true if not set
-
-        // Only add call data for phone numbers that exist in the CRM setup, 
-        // unless syncNonCrmContacts is enabled OR it is a MISSED CALL
-        const rawType = String(callType || 'UNKNOWN').toUpperCase();
-        const isMissed = ['3', 'MISSED', 'MISS'].includes(rawType);
-
-        if (!targetLeadId && !targetContactId && !canSyncUnknown && !isMissed) {
-            console.warn(`[AndroidUpload] Upload skipped: Phone number ${phoneNumber} is not associated with any Lead/Contact and Contact Synchronization is OFF.`);
-            discardStoredFile();
-            return res.status(200).json({ message: 'Call dropped: Contact synchronization disabled for non-CRM numbers' });
-        }
-
-        let durationSecs = parseInt(duration, 10) || 0;
-        const carrierDurationSecs = hardwareDuration ? parseInt(hardwareDuration, 10) : null;
-
-        // HEAL ZERO DURATION: If client sends 0 duration but has a physical file, parse the true duration using ffprobe
-        if (storedFilePath && (durationSecs === 0 || !durationSecs)) {
-            const fileDuration = getAudioDuration(storedFilePath);
-            if (fileDuration > 0) {
-                console.log(`[AndroidUpload] Extracted real duration from file via ffprobe: ${fileDuration}s (client sent: ${duration}s)`);
-                durationSecs = fileDuration;
-            }
-        }
-
-        // Create recording record (linked to lead if found)
-        console.log(`[AndroidUpload] Creating CallRecording record (targetLeadId=${targetLeadId || 'null'}, targetContactId=${targetContactId || 'null'}, isMissed=${isMissed})`);
-        const recording = await prisma.callRecording.create({
-            data: {
-                leadId: targetLeadId,
-                duration: durationSecs,
-                hardwareDuration: carrierDurationSecs,
-                fileUrl: storedFilename ? `/uploads/recordings/${storedFilename}` : '',
-                callType: callType || 'UNKNOWN',
-                timestamp: timestamp ? new Date(parseInt(timestamp, 10)) : new Date(),
-            }
-        });
-
-        const tempDurationData = {
-            duration: durationSecs / 60,
-            recordingDuration: durationSecs,
-            hardwareDuration: carrierDurationSecs
-        };
-        synchronizeDurations(tempDurationData);
-        
-        const finalizedDurationSecs = resolveBestDurationSeconds(tempDurationData);
-        const durationMinutes = tempDurationData.duration;
-        
-        const formattedDescription = formatCallDurationDescription(finalizedDurationSecs, { 
-            hasRecording: !!file,
-            isCarrierVerified: carrierDurationSecs !== null
-        });
-
-        // 2. Link to existing interaction
-        // PRIORITY 1: Match by callSessionId (UUID - 100% Accuracy)
-        // PRIORITY 2: Match by hardwareId (Android Record ID - 100% Accuracy)
-        // PRIORITY 3: Fuzzy Match (Phone + User + Time window for 'initiated' calls)
-        const callDate = timestamp ? new Date(parseInt(timestamp, 10)) : new Date();
-        const searchWindowStart = new Date(callDate.getTime() - 60 * 60 * 1000); // 1 hour before (covers long calls)
-        const searchWindowEnd = new Date(callDate.getTime() + 5 * 60 * 1000);    // 5 mins after (covers clock skew)
-        
-        console.log(`[AndroidUpload] Searching for interaction to merge (Phone: ${phoneNumber}, HardwareId: ${hardwareId || 'none'}, Date: ${callDate.toISOString().split('.')[0]})...`);
-        
-        // Deep Normalized Suffix (last 10 digits)
-        const phoneDigits = String(phoneNumber || "").replace(/[^0-9]/g, "");
-        const phoneSuffix = phoneDigits.slice(-10);
-
-        let existingInteraction = null;
-
-        // Try exact matching first
-        if (callSessionId && callSessionId.length > 0) {
-            existingInteraction = await prisma.interaction.findFirst({
-                where: { organisationId: user.organisationId, callSessionId },
-                orderBy: { date: 'desc' }
-            });
-        }
-
-        if (!existingInteraction && hardwareId && hardwareId.length > 0 && hardwareId !== "none") {
-            const hwMatch = await prisma.interaction.findFirst({
-                where: { organisationId: user.organisationId, hardwareId },
-                orderBy: { date: 'desc' }
-            });
-            if (hwMatch && isWithinHardwareIdMatchWindow(hwMatch.date, callDate)) {
-                existingInteraction = hwMatch;
-            } else if (hwMatch) {
-                console.warn(`[AndroidUpload] hardwareId ${hardwareId} matched a row from ${hwMatch.date.toISOString()}, too far from this call's ${callDate.toISOString()} — treating as a recycled CallLog _ID, not healing it.`);
-            }
-        }
-
-        // FUZZY RECONCILIATION: Look for 'initiated' calls if no exact match (User-restricted)
-        if (!existingInteraction && phoneSuffix.length > 0) {
-            console.log(`[AndroidUpload] Exact match failed. Attempting fuzzy reconciliation for phone suffix ${phoneSuffix} (User: ${user.id})...`);
-            
-            const variations = Array.from(new Set([
-                phoneSuffix,
-                `+91${phoneSuffix}`,
-                `91${phoneSuffix}`,
-                `0${phoneSuffix}`,
-                phoneDigits,
-                phoneNumber
-            ].filter(Boolean)));
-
-            // First try to find an 'initiated' call within a 4-hour window
-            existingInteraction = await prisma.interaction.findFirst({
-                where: {
-                    organisationId: user.organisationId,
-                    createdById: user.id,
-                    type: 'call',
-                    callStatus: 'initiated',
-                    phoneNumber: { in: variations },
-                    date: {
-                        gte: new Date(callDate.getTime() - 4 * 60 * 60 * 1000), // 4 hours before
-                        lte: searchWindowEnd
-                    }
-                },
-                orderBy: { date: 'desc' }
-            });
-
-            // If no initiated call, fall back to a short window for completed/missed/failed calls.
-            // Was 15 minutes — same over-wide-window bug as syncCallLogs' Phase 3b (see that
-            // fix's doc comment): this fallback doesn't even check direction/duration, just
-            // phone number, so it was even more likely to attach a recording upload to the
-            // wrong one of several real, distinct calls to the same number within the window.
-            if (!existingInteraction) {
-                const phase3bUploadStart = new Date(callDate.getTime() - 3 * 60 * 1000);
-                const candidate = await prisma.interaction.findFirst({
-                    where: {
-                        organisationId: user.organisationId,
-                        createdById: user.id,
-                        type: 'call',
-                        callStatus: { in: ['completed', 'missed', 'failed', 'rejected'] },
-                        phoneNumber: { in: variations },
-                        date: {
-                            gte: phase3bUploadStart,
-                            lte: searchWindowEnd
-                        }
-                    },
-                    orderBy: { date: 'desc' }
+                targetContactId = matchedEntity.id;
+            } else if (targetLeadId && !matchedEntity && phoneNumber) {
+                // App sent a leadId, but no lead matches this phone in DB. 
+                // Check if the provided leadId is a "ghost" (no phone number).
+                const providedLead = await prisma.lead.findUnique({
+                    where: { id: targetLeadId },
+                    select: { phone: true, firstName: true }
                 });
-                if (candidate && (!hardwareId || !candidate.hardwareId || candidate.hardwareId === hardwareId)) {
-                    existingInteraction = candidate;
-                }
-            }
-        }
 
-        if (existingInteraction) {
-            console.log(`[AndroidUpload] Healing interaction ${existingInteraction.id} (Status: ${existingInteraction.callStatus}) with official duration: ${durationSecs}s`);
-            
-            // SYSTEM LOG RULE: If the new duration is > 0, we ALWAYS trust it over a 2s estimate
-            const shouldUpdate = durationSecs > 0 || (existingInteraction.duration || 0) === 0;
-
-            let direction: 'inbound' | 'outbound' = existingInteraction.direction as any || 'outbound';
-            let subject = existingInteraction.subject;
-            let status = finalizedDurationSecs > 0 ? 'completed' : 'failed';
-
-            const incomingIdentifiers = ['1', 'INCOMING', 'IN', 'INB'];
-            const outgoingIdentifiers = ['2', 'OUTGOING', 'OUT', 'OUTB'];
-            const missedIdentifiers = ['3', 'MISSED', 'MISS'];
-            const rejectedIdentifiers = ['5', 'REJECTED', 'REJ', '6', 'BLOCKED'];
-
-            if (outgoingIdentifiers.includes(rawType)) {
-                direction = 'outbound';
-                subject = finalizedDurationSecs > 0 ? 'Mobile Outbound Call' : 'Outbound Call Attempt (No Answer)';
-                status = finalizedDurationSecs > 0 ? 'completed' : 'failed';
-            } else if (missedIdentifiers.includes(rawType)) {
-                direction = 'inbound';
-                subject = targetLeadId ? 'Missed Call from Lead' : `Missed Call from ${phoneNumber}`;
-                status = 'missed';
-            } else if (rejectedIdentifiers.includes(rawType)) {
-                direction = 'inbound';
-                subject = targetLeadId ? 'Rejected Call from Lead' : `Rejected Call from ${phoneNumber}`;
-                status = 'rejected';
-            } else if (incomingIdentifiers.includes(rawType)) {
-                direction = 'inbound';
-                subject = 'Mobile Inbound Call';
-                status = finalizedDurationSecs > 0 ? 'completed' : 'failed';
-            } else {
-                if (direction === 'outbound') {
-                    subject = finalizedDurationSecs > 0 ? 'Mobile Outbound Call' : 'Outbound Call Attempt (No Answer)';
-                } else {
-                    subject = finalizedDurationSecs > 0 ? 'Mobile Inbound Call' : 'Mobile Call';
+                if (providedLead && (!providedLead.phone || providedLead.phone.trim() === '')) {
+                    console.warn(`[AndroidUpload] Strict Unlink: App sent ghost leadId=${targetLeadId} (${providedLead.firstName}) for unknown phone ${phoneNumber}. Unlinking.`);
+                    targetLeadId = null;
                 }
             }
 
-            if (finalizedDurationSecs > 0) {
-                status = 'completed';
+            // The audio was already written to disk by multer/transcode before
+            // any of the checks below — delete it on every early exit, or each
+            // rejected/dropped upload leaves an orphaned recording behind.
+            const discardStoredFile = () => {
+                if (storedFilePath) fs.promises.unlink(storedFilePath).catch(() => { });
+            };
+
+            if (!targetLeadId && !targetContactId && !phoneNumber) {
+                console.error(`[AndroidUpload] Upload failed: No leadId/contactId and no phoneNumber`);
+                discardStoredFile();
+                return res.status(400).json({ error: 'leadId, contactId or phoneNumber is required' });
             }
 
-            const formattedDescription = formatCallDurationDescription(finalizedDurationSecs, { 
+            // 1. Fetch Call Settings to check if non-CRM sync is allowed
+            const settings = await prisma.callSettings.findUnique({
+                where: { organisationId: user.organisationId }
+            });
+            const canSyncUnknown = settings ? settings.syncNonCrmContacts : true; // Default to true if not set
+
+            // Only add call data for phone numbers that exist in the CRM setup, 
+            // unless syncNonCrmContacts is enabled OR it is a MISSED CALL
+            const rawType = String(callType || 'UNKNOWN').toUpperCase();
+            const isMissed = ['3', 'MISSED', 'MISS'].includes(rawType);
+
+            if (!targetLeadId && !targetContactId && !canSyncUnknown && !isMissed) {
+                console.warn(`[AndroidUpload] Upload skipped: Phone number ${phoneNumber} is not associated with any Lead/Contact and Contact Synchronization is OFF.`);
+                discardStoredFile();
+                return res.status(200).json({ message: 'Call dropped: Contact synchronization disabled for non-CRM numbers' });
+            }
+
+            let durationSecs = parseInt(duration, 10) || 0;
+            const carrierDurationSecs = hardwareDuration ? parseInt(hardwareDuration, 10) : null;
+
+            // HEAL ZERO DURATION: If client sends 0 duration but has a physical file, parse the true duration using ffprobe
+            if (storedFilePath && (durationSecs === 0 || !durationSecs)) {
+                const fileDuration = getAudioDuration(storedFilePath);
+                if (fileDuration > 0) {
+                    console.log(`[AndroidUpload] Extracted real duration from file via ffprobe: ${fileDuration}s (client sent: ${duration}s)`);
+                    durationSecs = fileDuration;
+                }
+            }
+
+            // Create recording record (linked to lead if found)
+            console.log(`[AndroidUpload] Creating CallRecording record (targetLeadId=${targetLeadId || 'null'}, targetContactId=${targetContactId || 'null'}, isMissed=${isMissed})`);
+            const recording = await prisma.callRecording.create({
+                data: {
+                    leadId: targetLeadId,
+                    duration: durationSecs,
+                    hardwareDuration: carrierDurationSecs,
+                    fileUrl: storedFilename ? `/uploads/recordings/${storedFilename}` : '',
+                    callType: callType || 'UNKNOWN',
+                    timestamp: timestamp ? new Date(parseInt(timestamp, 10)) : new Date(),
+                }
+            });
+
+            const tempDurationData = {
+                duration: durationSecs / 60,
+                recordingDuration: durationSecs,
+                hardwareDuration: carrierDurationSecs
+            };
+            synchronizeDurations(tempDurationData);
+
+            const finalizedDurationSecs = resolveBestDurationSeconds(tempDurationData);
+            const durationMinutes = tempDurationData.duration;
+
+            const formattedDescription = formatCallDurationDescription(finalizedDurationSecs, {
                 hasRecording: !!file,
                 isCarrierVerified: carrierDurationSecs !== null
             });
 
-            const updateData: any = {
-                duration: shouldUpdate ? (Math.round(durationMinutes * 100) / 100) : undefined,
-                recordingDuration: shouldUpdate ? durationSecs : undefined,
-                recordingUrl: recording.fileUrl || undefined,
-                callStatus: status,
-                subject: subject,
-                description: formattedDescription,
-                direction: direction,
-                leadId: targetLeadId,
-                contactId: targetContactId,
-                phoneNumber: phoneNumber || undefined,
-                hardwareId: hardwareId || undefined,
-                callSessionId: callSessionId || undefined,
-                // Omit date: callDate to prevent phone clock skew from altering CRM initiate date
-            };
+            // 2. Link to existing interaction
+            // PRIORITY 1: Match by callSessionId (UUID - 100% Accuracy)
+            // PRIORITY 2: Match by hardwareId (Android Record ID - 100% Accuracy)
+            // PRIORITY 3: Fuzzy Match (Phone + User + Time window for 'initiated' calls)
+            const callDate = timestamp ? new Date(parseInt(timestamp, 10)) : new Date();
+            const searchWindowStart = new Date(callDate.getTime() - 60 * 60 * 1000); // 1 hour before (covers long calls)
+            const searchWindowEnd = new Date(callDate.getTime() + 5 * 60 * 1000);    // 5 mins after (covers clock skew)
 
-            if (shouldUpdate && carrierDurationSecs !== null) {
-                updateData.hardwareDuration = carrierDurationSecs;
-            }
+            console.log(`[AndroidUpload] Searching for interaction to merge (Phone: ${phoneNumber}, HardwareId: ${hardwareId || 'none'}, Date: ${callDate.toISOString().split('.')[0]})...`);
 
-            try {
-                await prisma.interaction.update({
-                    where: { id: existingInteraction.id },
-                    data: updateData
+            // Deep Normalized Suffix (last 10 digits)
+            const phoneDigits = String(phoneNumber || "").replace(/[^0-9]/g, "");
+            const phoneSuffix = phoneDigits.slice(-10);
+
+            let existingInteraction = null;
+
+            // Try exact matching first
+            if (callSessionId && callSessionId.length > 0) {
+                existingInteraction = await prisma.interaction.findFirst({
+                    where: { organisationId: user.organisationId, callSessionId },
+                    orderBy: { date: 'desc' }
                 });
-            } catch (err: any) {
-                // A device retrying this exact upload (no backoff) can race a concurrent
-                // request that already moved this interaction onto a different
-                // hardwareId/organisationId pairing between our lookup and this update -
-                // same duplicate-suppression pattern as the create path below. The
-                // recording itself is still worth attaching rather than 500ing and making
-                // the device retry forever (observed live: ~165 req/s sustained from one
-                // such loop).
-                if (err.code === 'P2002') {
-                    console.log(`[AndroidUpload] Duplicate update suppressed via unique constraint (HwId: ${hardwareId}, InteractionId: ${existingInteraction.id})`);
-                    if (recording.fileUrl && hardwareId) {
-                        await prisma.interaction.updateMany({
-                            where: { organisationId: user.organisationId, hardwareId },
-                            data: { recordingUrl: recording.fileUrl }
-                        }).catch((e: any) => console.error('[AndroidUpload] Failed to attach recording after P2002 (update path)', e));
-                    }
-                } else {
-                    throw err;
-                }
             }
-        } else {
-            // No existing interaction: Create a new record for lead or standalone
-            
-            // 3. Map Android CallLog types (Refined Mapping v2.0)
-            let direction: 'inbound' | 'outbound' = 'inbound';
-            let subject = 'Mobile Call';
-            let status = 'completed';
 
-            const incomingIdentifiers = ['1', 'INCOMING', 'IN', 'INB'];
-            const outgoingIdentifiers = ['2', 'OUTGOING', 'OUT', 'OUTB'];
-            const missedIdentifiers = ['3', 'MISSED', 'MISS'];
-            const rejectedIdentifiers = ['5', 'REJECTED', 'REJ', '6', 'BLOCKED'];
-
-            if (outgoingIdentifiers.includes(rawType)) {
-                direction = 'outbound';
-                subject = 'Mobile Outbound Call';
-                
-                // IRON VEIL RELAXED (v4.0): We no longer discard 0-sec outbound attempts. 
-                // We keep them but mark them as 'failed' to ensure hardware log parity.
-                if (finalizedDurationSecs === 0 && !file && !existingInteraction) {
-                    console.log(`[AndroidUpload] Iron Veil v4.0: Preserving 0-sec outbound attempt for (${phoneNumber})`);
-                    status = 'failed';
-                    subject = 'Outbound Call Attempt (No Answer)';
-                }
-                
-                if (finalizedDurationSecs === 0) {
-                    status = 'failed';
-                    subject = 'Outbound Call Attempt (No Answer)';
-                }
-            } else if (missedIdentifiers.includes(rawType)) {
-                direction = 'inbound';
-                subject = targetLeadId ? 'Missed Call from Lead' : `Missed Call from ${phoneNumber}`;
-                status = 'missed';
-            } else if (rejectedIdentifiers.includes(rawType)) {
-                direction = 'inbound';
-                subject = targetLeadId ? 'Rejected Call from Lead' : `Rejected Call from ${phoneNumber}`;
-                status = 'rejected';
-            } else {
-                direction = 'inbound';
-                if (incomingIdentifiers.includes(rawType)) {
-                    subject = 'Mobile Inbound Call';
+            if (!existingInteraction && hardwareId && hardwareId.length > 0 && hardwareId !== "none") {
+                const hwMatch = await prisma.interaction.findFirst({
+                    where: { organisationId: user.organisationId, hardwareId },
+                    orderBy: { date: 'desc' }
+                });
+                if (hwMatch && isWithinHardwareIdMatchWindow(hwMatch.date, callDate)) {
+                    existingInteraction = hwMatch;
+                } else if (hwMatch) {
+                    console.warn(`[AndroidUpload] hardwareId ${hardwareId} matched a row from ${hwMatch.date.toISOString()}, too far from this call's ${callDate.toISOString()} — treating as a recycled CallLog _ID, not healing it.`);
                 }
             }
 
-            // DURATION OVERRIDE (v4.0): If duration > 0, it's NEVER 'failed' or 'missed'
-            if (finalizedDurationSecs > 0) {
-                status = 'completed';
-            }
+            // FUZZY RECONCILIATION: Look for 'initiated' calls if no exact match (User-restricted)
+            if (!existingInteraction && phoneSuffix.length > 0) {
+                console.log(`[AndroidUpload] Exact match failed. Attempting fuzzy reconciliation for phone suffix ${phoneSuffix} (User: ${user.id})...`);
 
-            console.log(`[AndroidUpload] No target interaction found after fuzzy search. Creating new '${direction}' record (Lead: ${targetLeadId || 'null'})`);
-            
-            try {
-                // LAST-SECOND ATOMIC DEDUPLICATION: Check one more time just before create
-                // to prevent race conditions from simultaneous requests.
                 const variations = Array.from(new Set([
                     phoneSuffix,
                     `+91${phoneSuffix}`,
@@ -702,108 +503,304 @@ export const uploadCallRecording = async (req: Request, res: Response) => {
                     phoneNumber
                 ].filter(Boolean)));
 
-                const raceCheck = await prisma.interaction.findFirst({
+                // First try to find an 'initiated' call within a 4-hour window
+                existingInteraction = await prisma.interaction.findFirst({
                     where: {
                         organisationId: user.organisationId,
                         createdById: user.id,
+                        type: 'call',
+                        callStatus: 'initiated',
                         phoneNumber: { in: variations },
                         date: {
-                            gte: new Date(callDate.getTime() - 10000), // 10s tight window
-                            lte: new Date(callDate.getTime() + 10000)
+                            gte: new Date(callDate.getTime() - 4 * 60 * 60 * 1000), // 4 hours before
+                            lte: searchWindowEnd
                         }
-                    }
+                    },
+                    orderBy: { date: 'desc' }
                 });
 
-                if (raceCheck) {
-                    console.log(`[AndroidUpload] Atomic race check: Merging into just-created interaction ${raceCheck.id}`);
-                    // Whichever side actually connected (higher duration) is the real call — its
-                    // status/subject/description should win, not just its duration number, so a
-                    // "ghost" 0s failed entry doesn't leave the merged row mislabeled as failed.
-                    const incomingIsBetter = finalizedDurationSecs > (raceCheck.duration || 0) * 60;
-                    // This request carries the audio — attach it either way,
-                    // otherwise a merge here silently dropped the recording.
-                    const recordingUrl = recording.fileUrl || undefined;
-                    await prisma.interaction.update({
-                        where: { id: raceCheck.id },
-                        data: incomingIsBetter ? {
-                            duration: Math.round(durationMinutes * 100) / 100,
-                            hardwareDuration: carrierDurationSecs,
-                            recordingDuration: durationSecs,
-                            callStatus: status,
-                            subject,
-                            description: formattedDescription,
-                            recordingUrl,
-                            hardwareId: hardwareId || undefined,
-                            callSessionId: callSessionId || undefined
-                        } : {
-                            recordingUrl,
-                            hardwareId: hardwareId || undefined,
-                            callSessionId: callSessionId || undefined
-                        }
+                // If no initiated call, fall back to a short window for completed/missed/failed calls.
+                // Was 15 minutes — same over-wide-window bug as syncCallLogs' Phase 3b (see that
+                // fix's doc comment): this fallback doesn't even check direction/duration, just
+                // phone number, so it was even more likely to attach a recording upload to the
+                // wrong one of several real, distinct calls to the same number within the window.
+                if (!existingInteraction) {
+                    const phase3bUploadStart = new Date(callDate.getTime() - 3 * 60 * 1000);
+                    const candidate = await prisma.interaction.findFirst({
+                        where: {
+                            organisationId: user.organisationId,
+                            createdById: user.id,
+                            type: 'call',
+                            callStatus: { in: ['completed', 'missed', 'failed', 'rejected'] },
+                            phoneNumber: { in: variations },
+                            date: {
+                                gte: phase3bUploadStart,
+                                lte: searchWindowEnd
+                            }
+                        },
+                        orderBy: { date: 'desc' }
                     });
-                    return res.status(201).json({ message: 'Merged into existing interaction', interactionId: raceCheck.id });
-                }
-
-                const interaction = await prisma.interaction.create({
-                    data: {
-                        type: 'call',
-                        direction: direction,
-                        subject: subject,
-                        description: formattedDescription,
-                        date: callDate,
-                        duration: Math.round(durationMinutes * 100) / 100,
-                        recordingDuration: durationSecs,
-                        hardwareDuration: carrierDurationSecs,
-                        recordingUrl: recording.fileUrl || undefined,
-                        callStatus: status,
-                        phoneNumber: phoneNumber || undefined,
-                        hardwareId: hardwareId || undefined,
-                        callSessionId: callSessionId || undefined,
-                        leadId: targetLeadId,
-                        contactId: targetContactId,
-                        organisationId: user.organisationId,
-                        createdById: user.id,
-                        branchId: user.branchId || undefined
+                    if (candidate && (!hardwareId || !candidate.hardwareId || candidate.hardwareId === hardwareId)) {
+                        existingInteraction = candidate;
                     }
-                });
-
-                if (targetLeadId && (interaction.type === 'call' || interaction.type === 'meeting' || interaction.type === 'whatsapp')) {
-                    const leadRecord = await prisma.lead.findUnique({ where: { id: targetLeadId }, select: { status: true } });
-                    const newStatus = (leadRecord?.status === 'new') ? 'contacted' : undefined;
-                    if (newStatus) {
-                        await prisma.lead.update({
-                            where: { id: targetLeadId },
-                            data: { status: newStatus, lastContactDate: callDate }
-                        }).catch(() => {});
-                        import('../services/metaConversionService').then(({ MetaConversionService }) => {
-                            MetaConversionService.sendLeadStatusEvent(user.organisationId, targetLeadId, newStatus, 'new');
-                        }).catch(console.error);
-                    }
-                }
-            } catch (err: any) {
-                if (err.code === 'P2002') {
-                    console.log(`[AndroidUpload] Duplicate report suppressed via database unique constraint (HwId: ${hardwareId}, SessId: ${callSessionId})`);
-                    // A concurrent request created the row first — still attach
-                    // this request's audio to it rather than discarding it.
-                    if (recording.fileUrl && (hardwareId || callSessionId)) {
-                        await prisma.interaction.updateMany({
-                            where: {
-                                organisationId: user.organisationId,
-                                OR: [
-                                    ...(callSessionId ? [{ callSessionId }] : []),
-                                    ...(hardwareId ? [{ hardwareId }] : [])
-                                ]
-                            },
-                            data: { recordingUrl: recording.fileUrl }
-                        }).catch((e: any) => console.error('[AndroidUpload] Failed to attach recording after P2002', e));
-                    }
-                } else {
-                    throw err;
                 }
             }
-        }
 
-        res.status(201).json({ message: 'Recording and Interaction uploaded successfully', recording });
+            if (existingInteraction) {
+                console.log(`[AndroidUpload] Healing interaction ${existingInteraction.id} (Status: ${existingInteraction.callStatus}) with official duration: ${durationSecs}s`);
+
+                // SYSTEM LOG RULE: If the new duration is > 0, we ALWAYS trust it over a 2s estimate
+                const shouldUpdate = durationSecs > 0 || (existingInteraction.duration || 0) === 0;
+
+                let direction: 'inbound' | 'outbound' = existingInteraction.direction as any || 'outbound';
+                let subject = existingInteraction.subject;
+                let status = finalizedDurationSecs > 0 ? 'completed' : 'failed';
+
+                const incomingIdentifiers = ['1', 'INCOMING', 'IN', 'INB'];
+                const outgoingIdentifiers = ['2', 'OUTGOING', 'OUT', 'OUTB'];
+                const missedIdentifiers = ['3', 'MISSED', 'MISS'];
+                const rejectedIdentifiers = ['5', 'REJECTED', 'REJ', '6', 'BLOCKED'];
+
+                if (outgoingIdentifiers.includes(rawType)) {
+                    direction = 'outbound';
+                    subject = finalizedDurationSecs > 0 ? 'Mobile Outbound Call' : 'Outbound Call Attempt (No Answer)';
+                    status = finalizedDurationSecs > 0 ? 'completed' : 'failed';
+                } else if (missedIdentifiers.includes(rawType)) {
+                    direction = 'inbound';
+                    subject = targetLeadId ? 'Missed Call from Lead' : `Missed Call from ${phoneNumber}`;
+                    status = 'missed';
+                } else if (rejectedIdentifiers.includes(rawType)) {
+                    direction = 'inbound';
+                    subject = targetLeadId ? 'Rejected Call from Lead' : `Rejected Call from ${phoneNumber}`;
+                    status = 'rejected';
+                } else if (incomingIdentifiers.includes(rawType)) {
+                    direction = 'inbound';
+                    subject = 'Mobile Inbound Call';
+                    status = finalizedDurationSecs > 0 ? 'completed' : 'failed';
+                } else {
+                    if (direction === 'outbound') {
+                        subject = finalizedDurationSecs > 0 ? 'Mobile Outbound Call' : 'Outbound Call Attempt (No Answer)';
+                    } else {
+                        subject = finalizedDurationSecs > 0 ? 'Mobile Inbound Call' : 'Mobile Call';
+                    }
+                }
+
+                if (finalizedDurationSecs > 0) {
+                    status = 'completed';
+                }
+
+                const formattedDescription = formatCallDurationDescription(finalizedDurationSecs, {
+                    hasRecording: !!file,
+                    isCarrierVerified: carrierDurationSecs !== null
+                });
+
+                const updateData: any = {
+                    duration: shouldUpdate ? (Math.round(durationMinutes * 100) / 100) : undefined,
+                    recordingDuration: shouldUpdate ? durationSecs : undefined,
+                    recordingUrl: recording.fileUrl || undefined,
+                    callStatus: status,
+                    subject: subject,
+                    description: formattedDescription,
+                    direction: direction,
+                    leadId: targetLeadId,
+                    contactId: targetContactId,
+                    phoneNumber: phoneNumber || undefined,
+                    hardwareId: hardwareId || undefined,
+                    callSessionId: callSessionId || undefined,
+                    // Omit date: callDate to prevent phone clock skew from altering CRM initiate date
+                };
+
+                if (shouldUpdate && carrierDurationSecs !== null) {
+                    updateData.hardwareDuration = carrierDurationSecs;
+                }
+
+                try {
+                    await prisma.interaction.update({
+                        where: { id: existingInteraction.id },
+                        data: updateData
+                    });
+                } catch (err: any) {
+                    // A device retrying this exact upload (no backoff) can race a concurrent
+                    // request that already moved this interaction onto a different
+                    // hardwareId/organisationId pairing between our lookup and this update -
+                    // same duplicate-suppression pattern as the create path below. The
+                    // recording itself is still worth attaching rather than 500ing and making
+                    // the device retry forever (observed live: ~165 req/s sustained from one
+                    // such loop).
+                    if (err.code === 'P2002') {
+                        console.log(`[AndroidUpload] Duplicate update suppressed via unique constraint (HwId: ${hardwareId}, InteractionId: ${existingInteraction.id})`);
+                        if (recording.fileUrl && hardwareId) {
+                            await prisma.interaction.updateMany({
+                                where: { organisationId: user.organisationId, hardwareId },
+                                data: { recordingUrl: recording.fileUrl }
+                            }).catch((e: any) => console.error('[AndroidUpload] Failed to attach recording after P2002 (update path)', e));
+                        }
+                    } else {
+                        throw err;
+                    }
+                }
+            } else {
+                // No existing interaction: Create a new record for lead or standalone
+
+                // 3. Map Android CallLog types (Refined Mapping v2.0)
+                let direction: 'inbound' | 'outbound' = 'inbound';
+                let subject = 'Mobile Call';
+                let status = 'completed';
+
+                const incomingIdentifiers = ['1', 'INCOMING', 'IN', 'INB'];
+                const outgoingIdentifiers = ['2', 'OUTGOING', 'OUT', 'OUTB'];
+                const missedIdentifiers = ['3', 'MISSED', 'MISS'];
+                const rejectedIdentifiers = ['5', 'REJECTED', 'REJ', '6', 'BLOCKED'];
+
+                if (outgoingIdentifiers.includes(rawType)) {
+                    direction = 'outbound';
+                    subject = 'Mobile Outbound Call';
+
+                    // IRON VEIL RELAXED (v4.0): We no longer discard 0-sec outbound attempts. 
+                    // We keep them but mark them as 'failed' to ensure hardware log parity.
+                    if (finalizedDurationSecs === 0 && !file && !existingInteraction) {
+                        console.log(`[AndroidUpload] Iron Veil v4.0: Preserving 0-sec outbound attempt for (${phoneNumber})`);
+                        status = 'failed';
+                        subject = 'Outbound Call Attempt (No Answer)';
+                    }
+
+                    if (finalizedDurationSecs === 0) {
+                        status = 'failed';
+                        subject = 'Outbound Call Attempt (No Answer)';
+                    }
+                } else if (missedIdentifiers.includes(rawType)) {
+                    direction = 'inbound';
+                    subject = targetLeadId ? 'Missed Call from Lead' : `Missed Call from ${phoneNumber}`;
+                    status = 'missed';
+                } else if (rejectedIdentifiers.includes(rawType)) {
+                    direction = 'inbound';
+                    subject = targetLeadId ? 'Rejected Call from Lead' : `Rejected Call from ${phoneNumber}`;
+                    status = 'rejected';
+                } else {
+                    direction = 'inbound';
+                    if (incomingIdentifiers.includes(rawType)) {
+                        subject = 'Mobile Inbound Call';
+                    }
+                }
+
+                // DURATION OVERRIDE (v4.0): If duration > 0, it's NEVER 'failed' or 'missed'
+                if (finalizedDurationSecs > 0) {
+                    status = 'completed';
+                }
+
+                console.log(`[AndroidUpload] No target interaction found after fuzzy search. Creating new '${direction}' record (Lead: ${targetLeadId || 'null'})`);
+
+                try {
+                    // LAST-SECOND ATOMIC DEDUPLICATION: Check one more time just before create
+                    // to prevent race conditions from simultaneous requests.
+                    const variations = Array.from(new Set([
+                        phoneSuffix,
+                        `+91${phoneSuffix}`,
+                        `91${phoneSuffix}`,
+                        `0${phoneSuffix}`,
+                        phoneDigits,
+                        phoneNumber
+                    ].filter(Boolean)));
+
+                    const raceCheck = await prisma.interaction.findFirst({
+                        where: {
+                            organisationId: user.organisationId,
+                            createdById: user.id,
+                            phoneNumber: { in: variations },
+                            date: {
+                                gte: new Date(callDate.getTime() - 10000), // 10s tight window
+                                lte: new Date(callDate.getTime() + 10000)
+                            }
+                        }
+                    });
+
+                    if (raceCheck) {
+                        console.log(`[AndroidUpload] Atomic race check: Merging into just-created interaction ${raceCheck.id}`);
+                        // Whichever side actually connected (higher duration) is the real call — its
+                        // status/subject/description should win, not just its duration number, so a
+                        // "ghost" 0s failed entry doesn't leave the merged row mislabeled as failed.
+                        const incomingIsBetter = finalizedDurationSecs > (raceCheck.duration || 0) * 60;
+                        // This request carries the audio — attach it either way,
+                        // otherwise a merge here silently dropped the recording.
+                        const recordingUrl = recording.fileUrl || undefined;
+                        await prisma.interaction.update({
+                            where: { id: raceCheck.id },
+                            data: incomingIsBetter ? {
+                                duration: Math.round(durationMinutes * 100) / 100,
+                                hardwareDuration: carrierDurationSecs,
+                                recordingDuration: durationSecs,
+                                callStatus: status,
+                                subject,
+                                description: formattedDescription,
+                                recordingUrl,
+                                hardwareId: hardwareId || undefined,
+                                callSessionId: callSessionId || undefined
+                            } : {
+                                recordingUrl,
+                                hardwareId: hardwareId || undefined,
+                                callSessionId: callSessionId || undefined
+                            }
+                        });
+                        return res.status(201).json({ message: 'Merged into existing interaction', interactionId: raceCheck.id });
+                    }
+
+                    const interaction = await prisma.interaction.create({
+                        data: {
+                            type: 'call',
+                            direction: direction,
+                            subject: subject,
+                            description: formattedDescription,
+                            date: callDate,
+                            duration: Math.round(durationMinutes * 100) / 100,
+                            recordingDuration: durationSecs,
+                            hardwareDuration: carrierDurationSecs,
+                            recordingUrl: recording.fileUrl || undefined,
+                            callStatus: status,
+                            phoneNumber: phoneNumber || undefined,
+                            hardwareId: hardwareId || undefined,
+                            callSessionId: callSessionId || undefined,
+                            leadId: targetLeadId,
+                            contactId: targetContactId,
+                            organisationId: user.organisationId,
+                            createdById: user.id,
+                            branchId: user.branchId || undefined
+                        }
+                    });
+
+                    if (targetLeadId && (interaction.type === 'call' || interaction.type === 'meeting' || interaction.type === 'whatsapp')) {
+                        const leadRecord = await prisma.lead.findUnique({ where: { id: targetLeadId }, select: { status: true } });
+                        const newStatus = (leadRecord?.status === 'new') ? 'contacted' : undefined;
+                        if (newStatus) {
+                            await prisma.lead.update({
+                                where: { id: targetLeadId },
+                                data: { status: newStatus, lastContactDate: callDate }
+                            }).catch(() => { });
+                        }
+                    }
+                } catch (err: any) {
+                    if (err.code === 'P2002') {
+                        console.log(`[AndroidUpload] Duplicate report suppressed via database unique constraint (HwId: ${hardwareId}, SessId: ${callSessionId})`);
+                        // A concurrent request created the row first — still attach
+                        // this request's audio to it rather than discarding it.
+                        if (recording.fileUrl && (hardwareId || callSessionId)) {
+                            await prisma.interaction.updateMany({
+                                where: {
+                                    organisationId: user.organisationId,
+                                    OR: [
+                                        ...(callSessionId ? [{ callSessionId }] : []),
+                                        ...(hardwareId ? [{ hardwareId }] : [])
+                                    ]
+                                },
+                                data: { recordingUrl: recording.fileUrl }
+                            }).catch((e: any) => console.error('[AndroidUpload] Failed to attach recording after P2002', e));
+                        }
+                    } else {
+                        throw err;
+                    }
+                }
+            }
+
+            res.status(201).json({ message: 'Recording and Interaction uploaded successfully', recording });
         } finally {
             if (lockKey) {
                 await releaseLock(lockKey);
@@ -860,7 +857,7 @@ export const syncCallLogs = async (req: Request, res: Response) => {
 
         // Build a lookup map: last 10 digits of phone -> entity
         const phoneToEntity = new Map<string, { id: string; type: 'lead' | 'contact'; firstName: string | null; lastName: string | null; status?: string }>();
-        
+
         for (const lead of crmLeads) {
             if (lead.phone) {
                 const clean = lead.phone.replace(/[^0-9]/g, '').slice(-10);
@@ -902,10 +899,10 @@ export const syncCallLogs = async (req: Request, res: Response) => {
                 continue;
             }
             // Generate a unique deduplication key
-            const key = call.callSessionId 
-                ? `session-${call.callSessionId}` 
-                : (call.hardwareId && call.hardwareId !== 'none' 
-                    ? `hw-${call.hardwareId}` 
+            const key = call.callSessionId
+                ? `session-${call.callSessionId}`
+                : (call.hardwareId && call.hardwareId !== 'none'
+                    ? `hw-${call.hardwareId}`
                     : `time-${call.phoneNumber.replace(/[^0-9]/g, '')}-${call.timestamp}`);
             if (!seenCalls.has(key)) {
                 seenCalls.add(key);
@@ -978,10 +975,10 @@ export const syncCallLogs = async (req: Request, res: Response) => {
                 const entity = phoneToEntity.get(last10);
                 const targetLeadId = (entity && entity.type === 'lead') ? entity.id : null;
                 const targetContactId = (entity && entity.type === 'contact') ? entity.id : null;
-                
+
                 const rawType = String(callType || 'UNKNOWN').toUpperCase();
                 const isMissed = ['3', 'MISSED', 'MISS'].includes(rawType);
-                
+
                 // If not matched to any CRM entity, only proceed if Contact Sync is enabled OR it is a MISSED CALL
                 if (!entity && !canSyncUnknown && !isMissed) {
                     // Not a CRM number and sync disabled — skip silently
@@ -994,7 +991,7 @@ export const syncCallLogs = async (req: Request, res: Response) => {
                 const callDate = timestamp ? new Date(parseInt(timestamp, 10)) : new Date();
                 const searchWindowStart = new Date(callDate.getTime() - 60 * 60 * 1000); // 1 hour before
                 const searchWindowEnd = new Date(callDate.getTime() + 5 * 60 * 1000);    // 5 mins after
-                
+
                 const phoneDigits = String(phoneNumber || "").replace(/[^0-9]/g, "");
                 const phoneSuffix = phoneDigits.slice(-10);
 
@@ -1050,7 +1047,7 @@ export const syncCallLogs = async (req: Request, res: Response) => {
 
                     // Phase 3a: Real-time initiated call → reconcile unconditionally within 4 hours
                     const initiatedWindowStart = new Date(callDate.getTime() - 4 * 60 * 60 * 1000); // 4 hours
-                    const fuzzyWindowEnd   = new Date(callDate.getTime() + 5 * 60 * 1000);
+                    const fuzzyWindowEnd = new Date(callDate.getTime() + 5 * 60 * 1000);
 
                     existingInteraction = await prisma.interaction.findFirst({
                         where: {
@@ -1126,10 +1123,10 @@ export const syncCallLogs = async (req: Request, res: Response) => {
                     // HEAL EXISTING: Only update if new duration from Log is longer/better
                     const currentDuration = (existingInteraction.duration || 0) * 60;
                     const hasCarrierTruth = hardwareDuration !== null && hardwareDuration !== undefined;
-                    
+
                     if (hasCarrierTruth || durationSecs > currentDuration || !existingInteraction.duration || existingInteraction.callStatus === 'initiated') {
                         const carrierDurationSecs = hardwareDuration ? parseInt(hardwareDuration, 10) : null;
-                        
+
                         const tempSyncData = {
                             duration: durationSecs / 60,
                             recordingDuration: durationSecs,
@@ -1213,7 +1210,7 @@ export const syncCallLogs = async (req: Request, res: Response) => {
                         if (targetLeadId) {
                             const leadRecord = await prisma.lead.findUnique({ where: { id: targetLeadId }, select: { status: true } });
                             const newStatus = (leadRecord?.status === 'new' && finalizedSyncDurationSecs > 0) ? 'contacted' : undefined;
-                            
+
                             if (newStatus) {
                                 await prisma.lead.update({
                                     where: { id: targetLeadId },
@@ -1229,16 +1226,13 @@ export const syncCallLogs = async (req: Request, res: Response) => {
                                         reason: 'Auto-updated via Android Sync (Heal)'
                                     }
                                 });
-                                import('../services/metaConversionService').then(({ MetaConversionService }) => {
-                                    MetaConversionService.sendLeadStatusEvent(user.organisationId, targetLeadId, newStatus, 'new');
-                                }).catch(console.error);
                             }
                         }
                         if (targetContactId) {
                             await prisma.contact.update({
                                 where: { id: targetContactId },
                                 data: { lastActivity: callDate }
-                            }).catch(() => {});
+                            }).catch(() => { });
                         }
 
                         results.synced.push(phoneNumber);
@@ -1264,14 +1258,14 @@ export const syncCallLogs = async (req: Request, res: Response) => {
 
                 durationSecs = parseInt(duration, 10) || 0;
                 const carrierDurationSecs = hardwareDuration ? parseInt(hardwareDuration, 10) : null;
-                
+
                 const tempNewData = {
                     duration: durationSecs / 60,
                     recordingDuration: durationSecs,
                     hardwareDuration: carrierDurationSecs
                 };
                 synchronizeDurations(tempNewData);
-                
+
                 const finalizedNewDurationSecs = resolveBestDurationSeconds(tempNewData);
                 const durationMinutes = tempNewData.duration;
                 const formattedDescription = formatCallDurationDescription(finalizedNewDurationSecs, {
@@ -1467,7 +1461,7 @@ export const syncCallLogs = async (req: Request, res: Response) => {
                 // 6b. Update Lead/Contact stats for new interaction
                 if (targetLeadId) {
                     const newStatus = (entity?.type === 'lead' && entity.status === 'new' && finalizedNewDurationSecs > 0) ? 'contacted' : null;
-                    
+
                     await prisma.lead.update({
                         where: { id: targetLeadId },
                         data: {
@@ -1487,16 +1481,13 @@ export const syncCallLogs = async (req: Request, res: Response) => {
                                 reason: 'Auto-updated via Android Sync (New)'
                             }
                         });
-                        import('../services/metaConversionService').then(({ MetaConversionService }) => {
-                            MetaConversionService.sendLeadStatusEvent(user.organisationId, targetLeadId, newStatus, 'new');
-                        }).catch(console.error);
                     }
                 }
                 if (targetContactId) {
                     await prisma.contact.update({
                         where: { id: targetContactId },
                         data: { lastActivity: callDate }
-                    }).catch(() => {});
+                    }).catch(() => { });
                 }
 
                 results.synced.push(phoneNumber);

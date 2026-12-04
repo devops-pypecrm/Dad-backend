@@ -1,0 +1,20 @@
+import 'dotenv/config';
+import prisma from '../config/prisma';
+(async () => {
+    const orgId = 'bdf5f5df-4153-4a98-a3e1-7c7e2012041d';
+    const a = new Date('2026-11-06T00:00:00Z'), b = new Date('2026-11-07T00:00:00Z');
+    const leads = await prisma.lead.findMany({ where: { organisationId: orgId, source: 'import', createdAt: { gte: a, lt: b } }, select: { id: true, phone: true, status: true, assignedToId: true, createdAt: true, isDeleted: true, createdById: true as any, sourceDetails: true, firstName: true } as any });
+    console.log('imported rows', leads.length, 'first', leads[0]?.createdAt, 'last', leads[leads.length-1]?.createdAt);
+    const by = (k: string) => { const m: Record<string, number> = {}; leads.forEach((l: any) => { const v = String(l[k]); m[v] = (m[v] || 0) + 1; }); return m; };
+    console.log('status', by('status')); console.log('assignedTo', by('assignedToId')); console.log('createdBy', by('createdById'));
+    console.log('sourceDetails sample', JSON.stringify(leads[0]?.sourceDetails).slice(0, 300));
+    const phones = new Map<string, number>(); leads.forEach((l: any) => phones.set(l.phone, (phones.get(l.phone) || 0) + 1));
+    console.log('dup phones inside import', [...phones.values()].filter(n => n > 1).length, 'bad/short phones', leads.filter((l: any) => (l.phone || '').replace(/\D/g, '').length < 10).length);
+    const users = await prisma.user.findMany({ where: { organisationId: orgId }, select: { id: true, firstName: true, lastName: true, role: true, isActive: true, teamId: true } });
+    const nm = new Map(users.map(u => [u.id, `${u.firstName} ${u.lastName} (${u.role}${u.isActive ? '' : ',INACTIVE'})`]));
+    Object.entries(by('assignedToId')).forEach(([id, n]) => console.log('  ', nm.get(id) || id, n));
+    const audit = await prisma.auditLog.findMany({ where: { organisationId: orgId, createdAt: { gte: a, lt: b } }, select: { action: true, entity: true, createdAt: true, details: true }, take: 30, orderBy: { createdAt: 'asc' } });
+    audit.forEach(x => console.log(x.createdAt.toISOString(), x.action, x.entity, JSON.stringify(x.details).slice(0, 200)));
+    const ints = await prisma.lead.count({ where: { organisationId: orgId, source: 'import', createdAt: { gte: a, lt: b }, assignedToId: null } });
+    console.log('unassigned imported', ints);
+})().finally(() => process.exit(0));

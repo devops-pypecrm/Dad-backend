@@ -107,8 +107,8 @@ export const completeCall = async (req: Request, res: Response) => {
                 await prisma.lead.update({
                     where: { id: interaction.leadId },
                     data: { status: 'contacted' }
-                }).catch(() => {});
-                
+                }).catch(() => { });
+
                 await prisma.leadHistory.create({
                     data: {
                         leadId: interaction.leadId,
@@ -118,10 +118,7 @@ export const completeCall = async (req: Request, res: Response) => {
                         changedById: interaction.createdById || user.id,
                         reason: 'Auto-updated via Browser Call Completion'
                     }
-                }).catch(() => {});
-                import('../services/metaConversionService').then(({ MetaConversionService }) => {
-                    MetaConversionService.sendLeadStatusEvent(interaction.organisationId, interaction.leadId!, 'contacted', 'new');
-                }).catch(console.error);
+                }).catch(() => { });
             }
         }
 
@@ -195,7 +192,7 @@ export const getLeadCalls = async (req: Request, res: Response) => {
         // Hierarchy filtering: Ensure user is authorized to see this lead
         if (user.role !== 'admin' && user.role !== 'super_admin') {
             const visibleUserIds = await getVisibleUserIds(user.id);
-            
+
             // Check if user owns the lead OR created it OR owns it via subordinates
             const lead = await prisma.lead.findFirst({
                 where: {
@@ -452,7 +449,7 @@ export const getCallStats = async (req: Request, res: Response) => {
         // Hierarchy filtering
         if (user.role !== 'admin' && user.role !== 'super_admin') {
             const visibleUserIds = await getVisibleUserIds(user.id);
-            
+
             const visibilityConditions: any[] = [
                 {
                     OR: [
@@ -657,7 +654,7 @@ export const getUserCallAnalytics = async (req: Request, res: Response) => {
             const visibleUserIds = await getVisibleUserIds(user.id);
             userWhere.id = { in: visibleUserIds };
         }
-        
+
         if (branchId) userWhere.branchId = branchId as string;
 
         const users = await prisma.user.findMany({
@@ -704,7 +701,7 @@ export const getUserCallAnalytics = async (req: Request, res: Response) => {
         interactions.forEach(i => {
             if (i.createdById && userStatsMap[i.createdById]) {
                 const stats = userStatsMap[i.createdById];
-                
+
                 // Only count as a "Call" if it got past the 'initiated' stage
                 if (i.callStatus !== 'initiated') {
                     stats.totalCalls++;
@@ -712,7 +709,7 @@ export const getUserCallAnalytics = async (req: Request, res: Response) => {
 
                 if (i.callStatus === 'completed') {
                     stats.connectedCalls++;
-                    
+
                     stats.totalDurationSeconds += resolveBestDurationSeconds(i);
                 }
             }
