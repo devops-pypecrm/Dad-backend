@@ -169,6 +169,21 @@ export const getLeads = async (req: express.Request, res: express.Response) => {
             });
         }
 
+        if (req.query.notesSearch) {
+            const notesSearch = String(req.query.notesSearch).trim();
+            if (notesSearch) {
+                andConditions.push({
+                    interactions: {
+                        some: {
+                            type: 'note',
+                            isDeleted: false,
+                            description: { contains: notesSearch, mode: 'insensitive' }
+                        }
+                    }
+                });
+            }
+        }
+
         // Filter: Assigned User. Also accepts a comma-separated list (the
         // lead-export dialog lets an admin pick several users at once).
         if (req.query.assignedTo) {
