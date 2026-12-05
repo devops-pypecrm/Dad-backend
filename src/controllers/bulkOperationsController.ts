@@ -6,6 +6,7 @@ import { logger } from '../utils/logger';
 import { EmailService } from '../services/emailService';
 import { logAudit } from '../utils/auditLogger';
 import { isOrgAdmin, isManager } from '../utils/roleUtils';
+import { syncLeadOutcome } from '../utils/leadOutcomeSync';
 
 /**
  * Bulk Operations Controller
@@ -612,6 +613,19 @@ export const bulkOpportunityOperations = async (req: Request, res: Response) => 
           }
         });
         message = `${result.count} opportunities stage updated successfully`;
+
+        // Keep each originating lead in step with its deal's outcome (same rule as a single close).
+        if (data.stage === 'closed_won' || data.stage === 'closed_lost') {
+          const closed = await prisma.opportunity.findMany({
+            where: { id: { in: opportunityIds }, organisationId, leadId: { not: null } },
+            select: { leadId: true }
+          });
+          for (const o of closed) {
+            if (o.leadId) {
+              await syncLeadOutcome(o.leadId, data.stage === 'closed_won' ? 'won' : 'lost', userId, `Opportunity closed as ${data.stage === 'closed_won' ? 'Won' : 'Lost'} (bulk)`);
+            }
+          }
+        }
 
         await logAudit({
           organisationId,

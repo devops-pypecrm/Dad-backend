@@ -15,6 +15,21 @@ const DEFAULT_LEAD_STATUSES = [
     { id: 'lost', label: 'Lost', color: '#ef4444', isSystem: true, order: 5 }
 ];
 
+/**
+ * Won and Lost are compulsory lead statuses for every organisation: lead outcomes,
+ * deal-closing sync and the Won/Lost reports all depend on them. Re-adds either one
+ * (as a system status) if an org's custom list lacks it or has it flagged non-system.
+ */
+const ensureWonLostStatuses = (list: any[]): any[] => {
+    const out = list.map((s) => (s && (s.id === 'won' || s.id === 'lost') ? { ...s, isSystem: true } : s));
+    for (const def of DEFAULT_LEAD_STATUSES.filter((d) => d.id === 'won' || d.id === 'lost')) {
+        if (!out.some((s) => s && s.id === def.id)) {
+            out.push({ ...def, order: out.length });
+        }
+    }
+    return out;
+};
+
 const DEFAULT_OPPORTUNITY_LEAD_STATUSES = [
     { id: 'new_opportunity', label: 'New Opportunity', color: '#3b82f6', isSystem: true, order: 0, isDefault: true },
     { id: 'contacted', label: 'Contacted', color: '#f59e0b', isSystem: false, order: 1 },
@@ -153,6 +168,9 @@ export const getOrganisation = async (req: Request, res: Response) => {
         if (!org.leadStatuses || (Array.isArray(org.leadStatuses) && org.leadStatuses.length === 0)) {
             org.leadStatuses = DEFAULT_LEAD_STATUSES as any;
         }
+        else if (Array.isArray(org.leadStatuses)) {
+            org.leadStatuses = ensureWonLostStatuses(org.leadStatuses as any[]) as any;
+        }
 
         // Fallback for Opportunity Lead Statuses if not configured
         if (!org.opportunityLeadStatuses || (Array.isArray(org.opportunityLeadStatuses) && org.opportunityLeadStatuses.length === 0)) {
@@ -245,6 +263,11 @@ export const updateOrganisation = async (req: Request, res: Response) => {
         if (!orgId) return res.status(404).json({ message: 'Organisation not found' });
 
         const data = { ...req.body };
+
+        // Won and Lost can never be removed from an organisation's lead statuses.
+        if (Array.isArray(data.leadStatuses)) {
+            data.leadStatuses = ensureWonLostStatuses(data.leadStatuses);
+        }
 
         // Platform feature switches belong to the Super Admin only; an organisation must not
         // be able to enable them for itself through its own settings endpoint.

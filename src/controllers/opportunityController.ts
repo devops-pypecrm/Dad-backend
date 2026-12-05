@@ -3,6 +3,7 @@ import prisma from '../config/prisma';
 import { getOrgId, getSubordinateIds, getVisibleUserIds, getOppVisibilityFilter } from '../utils/hierarchyUtils';
 import { Prisma } from '../generated/client';
 import { NotificationService } from '../services/notificationService';
+import { syncLeadOutcome } from '../utils/leadOutcomeSync';
 
 // GET /api/opportunities
 export const getOpportunities = async (req: Request, res: Response) => {
@@ -669,31 +670,12 @@ export const updateOpportunity = async (req: Request, res: Response) => {
             (opportunityUpdates.stage === 'closed_won' || (opportunityUpdates.stage === 'closed_lost' && !pendingLostApproval))
         ) {
             const newLeadStatus = opportunityUpdates.stage === 'closed_won' ? 'won' : 'lost';
-            const syncedLead = await prisma.lead.findFirst({
-                where: { id: opportunity.leadId, status: 'converted' },
-                select: { id: true, status: true }
-            });
-            if (syncedLead) {
-                await prisma.lead.update({
-                    where: { id: syncedLead.id },
-                    data: { status: newLeadStatus }
-                });
-                // This updateMany previously changed Lead.status with no LeadHistory
-                // row at all, so any report reading LeadHistory (e.g. the Daily
-                // Report's per-user Won/Lost counts) silently showed 0 for every
-                // lead actually won/lost via the opportunity pipeline instead of
-                // the one-step convertLead flow.
-                await prisma.leadHistory.create({
-                    data: {
-                        leadId: syncedLead.id,
-                        fieldName: 'status',
-                        oldValue: syncedLead.status,
-                        newValue: newLeadStatus,
-                        changedById: requester?.id || null,
-                        reason: `Opportunity closed as ${newLeadStatus === 'won' ? 'Won' : 'Lost'}`
-                    }
-                });
-            }
+            await syncLeadOutcome(
+                opportunity.leadId,
+                newLeadStatus,
+                requester?.id || null,
+                `Opportunity closed as ${newLeadStatus === 'won' ? 'Won' : 'Lost'}`
+            );
         }
 
         // Audit Log
@@ -1007,22 +989,7 @@ export const approveLostOpportunity = async (req: Request, res: Response) => {
         });
 
         if (opp.leadId) {
-            const syncedLead = await prisma.lead.findFirst({
-                where: { id: opp.leadId, status: 'converted' },
-                select: { id: true, status: true },
-            });
-            if (syncedLead) {
-                await prisma.lead.update({ where: { id: syncedLead.id }, data: { status: 'lost' } });
-                await prisma.leadHistory.create({
-                    data: {
-                        leadId: syncedLead.id,
-                        fieldName: 'status',
-                        oldValue: syncedLead.status,
-                        newValue: 'lost',
-                        changedById: requester.id,
-                    },
-                });
-            }
+            await syncLeadOutcome(opp.leadId, 'lost', requester.id, 'Closed Lost approved');
         }
 
         if (opp.lostRequestedById) {
