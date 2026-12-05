@@ -8,8 +8,15 @@ import { runIssueRetentionCleanup } from './issueCleanupService';
 import { initWhatsAppScheduler } from './whatsAppScheduler';
 import { initInstagramScheduler } from './instagramScheduler';
 import { LeadRotationService } from './leadRotationService';
+import { SchedulingService } from './schedulingService';
 
 export const initCronJobs = () => {
+    // Scheduling: email invitees a reminder ~24h before their booking (once per booking).
+    cron.schedule('*/15 * * * *', async () => {
+        try { await SchedulingService.sendDueReminders(); }
+        catch (error) { console.error('[Cron] Scheduling reminders failed:', error); }
+    });
+
     // Database Keep-Alive: a lightweight SELECT 1 every 5 minutes to prevent
     // idle connection reaping. Using cronPrisma (3-connection pool) so this
     // never competes with API traffic.

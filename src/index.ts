@@ -30,6 +30,8 @@ import marketingRoutes from './routes/marketingRoutes';
 import emailListRoutes from './routes/emailListRoutes';
 import interactionRoutes from './routes/interactionRoutes';
 import eventRoutes from './routes/eventRoutes';
+import schedulingRoutes from './routes/schedulingRoutes';
+import schedulingPublicRoutes from './routes/schedulingPublicRoutes';
 import taskRoutes from './routes/taskRoutes';
 import followUpRoutes from './routes/followUpRoutes';
 import workflowRoutes from './routes/workflowRoutes';
@@ -390,6 +392,8 @@ app.use('/api/telephony', telephonyRoutes);
 import checkInRoutes from './routes/checkInRoutes';
 app.use('/api/checkins', checkInRoutes);
 app.use('/api/calendar', eventRoutes);
+app.use('/api/scheduling', schedulingRoutes);
+app.use('/api/public/schedule', schedulingPublicRoutes);
 app.use('/api/tasks', taskRoutes);
 app.use('/api/follow-ups', followUpRoutes);
 

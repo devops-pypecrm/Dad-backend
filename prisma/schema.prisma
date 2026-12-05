@@ -2870,3 +2870,79 @@ model HappileeWebhookEvent {
 
   @@index([organisationId, createdAt])
 }
+
+// ─── Scheduling (Calendly-style) ────────────────────────────────────────────
+
+model SchedulingProfile {
+  id             String   @id @default(uuid())
+  userId         String   @unique
+  organisationId String
+  slug           String   @unique
+  timezone       String   @default("Asia/Kolkata")
+  // { "0": [{ "start": "09:00", "end": "17:00" }], ... } keyed by weekday, 0 = Sunday
+  weekly         Json
+  // [{ "date": "2026-12-25", "intervals": [] }]  (empty intervals = day off)
+  overrides      Json?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([organisationId])
+}
+
+model SchedulingEventType {
+  id             String              @id @default(uuid())
+  organisationId String
+  userId         String
+  title          String
+  slug           String
+  description    String?
+  durationMin    Int                 @default(30)
+  // google_meet | phone | in_person | custom
+  locationType   String              @default("google_meet")
+  locationDetail String?
+  color          String              @default("#6366f1")
+  isActive       Boolean             @default(true)
+  bufferBeforeMin Int                @default(0)
+  bufferAfterMin  Int                @default(0)
+  minNoticeMin   Int                 @default(240)
+  maxDaysAhead   Int                 @default(60)
+  dailyLimit     Int?
+  slotStepMin    Int?
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+  bookings       SchedulingBooking[]
+
+  @@unique([userId, slug])
+  @@index([organisationId])
+}
+
+model SchedulingBooking {
+  id              String              @id @default(uuid())
+  eventTypeId     String
+  organisationId  String
+  hostId          String
+  inviteeName     String
+  inviteeEmail    String
+  inviteePhone    String?
+  notes           String?
+  inviteeTimezone String              @default("UTC")
+  startTime       DateTime
+  endTime         DateTime
+  // confirmed | cancelled
+  status          String              @default("confirmed")
+  meetUrl         String?
+  googleEventId   String?
+  calendarEventId String?
+  leadId          String?
+  contactId       String?
+  token           String              @unique
+  cancelledAt     DateTime?
+  cancelReason    String?
+  reminderSent    Boolean             @default(false)
+  createdAt       DateTime            @default(now())
+  eventType       SchedulingEventType @relation(fields: [eventTypeId], references: [id], onDelete: Cascade)
+
+  @@index([hostId, startTime])
+  @@index([organisationId, startTime])
+  @@index([status, reminderSent, startTime])
+}
