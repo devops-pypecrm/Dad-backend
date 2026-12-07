@@ -31,6 +31,11 @@ export const PLATFORM_FEATURES: PlatformFeature[] = [
         description: 'A separate Happilee section in the sidebar: connect the organisation\'s Happilee API key, browse templates, send template messages to leads, broadcast to many leads, sync contacts and tags, and a message log with delivery status. When off, the organisation sees none of it and its endpoints are blocked.'
     },
     {
+        key: 'bonvoice',
+        label: 'Bonvoice',
+        description: 'A separate Bonvoice section in the sidebar: connect the organisation\'s own Bonvoice account, call leads with one click (Bonvoice rings the agent, then the customer), and a call log with talk time and recordings. When off, the organisation sees none of it and its endpoints are blocked.'
+    },
+    {
         key: 'multi_organisation',
         label: 'Multiple Organisations',
         description: 'Lets the organisation\'s admin create and manage additional, fully separate organisations (own leads, branches and users) from one login, and switch between them from the header. New organisations copy this organisation\'s plan and user limit. When off, nothing changes for the account.'

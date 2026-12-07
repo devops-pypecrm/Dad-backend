@@ -1,21 +1,25 @@
 import express from 'express';
 import { admin, protect } from '../middleware/authMiddleware';
+import { requireBonvoiceFeature } from '../services/whatsAppFeature';
 import {
-    disconnect, getAgentMappings, getConfig, getStatus, startCall, testConnection, updateAgentMapping, updateConfig,
+    disconnect, getAgentMappings, getCalls, getConfig, getStatus, startCall, testConnection, updateAgentMapping, updateConfig,
 } from '../controllers/bonvoiceController';
 
 const router = express.Router();
 
-// Any signed-in user
-router.get('/status', protect, getStatus);
-router.post('/call', protect, startCall);
+router.use(protect, requireBonvoiceFeature);
+
+// Any signed-in user of an organisation with the Bonvoice feature
+router.get('/status', getStatus);
+router.post('/call', startCall);
+router.get('/calls', getCalls);
 
 // Admin-only setup
-router.get('/config', protect, admin, getConfig);
-router.put('/config', protect, admin, updateConfig);
-router.delete('/config', protect, admin, disconnect);
-router.post('/test', protect, admin, testConnection);
-router.get('/agents', protect, admin, getAgentMappings);
-router.put('/agents/:userId', protect, admin, updateAgentMapping);
+router.get('/config', admin, getConfig);
+router.put('/config', admin, updateConfig);
+router.delete('/config', admin, disconnect);
+router.post('/test', admin, testConnection);
+router.get('/agents', admin, getAgentMappings);
+router.put('/agents/:userId', admin, updateAgentMapping);
 
 export default router;

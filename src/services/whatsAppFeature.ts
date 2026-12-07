@@ -77,3 +77,16 @@ export const requireHappileeFeature = async (req: Request, res: Response, next: 
         next(err);
     }
 };
+
+export const isBonvoiceEnabled = (organisationId: string | null | undefined) => hasFeature(organisationId, 'bonvoice');
+export const BONVOICE_NOT_ENABLED_MESSAGE = 'Bonvoice is not enabled for your organisation. Contact Pype CRM support to get it switched on.';
+
+/** Express guard for every authenticated Bonvoice route. */
+export const requireBonvoiceFeature = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        if (await isBonvoiceEnabled(getOrgId((req as any).user))) return next();
+        res.status(403).json({ message: BONVOICE_NOT_ENABLED_MESSAGE, code: 'BONVOICE_NOT_ENABLED' });
+    } catch (err) {
+        next(err);
+    }
+};

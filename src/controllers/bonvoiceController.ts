@@ -1,6 +1,8 @@
 import { Request, Response } from 'express';
 import prisma from '../config/prisma';
-import { getLeadVisibilityFilter, getOrgId } from '../utils/hierarchyUtils';
+import { getLeadVisibilityFilter, getOrgId, getVisibleUserIds } from '../utils/hierarchyUtils';
+import { isAdmin } from '../utils/roleUtils';
+import { isBonvoiceEnabled } from '../services/whatsAppFeature';
 import {
     findOrgByWebhookKey,
     getPublicBonvoiceConfig,
@@ -107,6 +109,7 @@ export const webhook = async (req: Request, res: Response) => {
         const org = await findOrgByWebhookKey(String(req.params.key || ''));
         if (!org) return res.status(404).json({ status: 0, message: 'Unknown webhook' });
         res.json({ status: 1 });
+        if (!(await isBonvoiceEnabled(org.id))) return;
         const payload = req.body || {};
         const events = Array.isArray(payload) ? payload : [payload];
         for (const event of events) {
@@ -116,4 +119,70 @@ export const webhook = async (req: Request, res: Response) => {
         console.error('[Bonvoice] webhook error:', (error as Error).message);
         if (!res.headersSent) res.status(200).json({ status: 0 });
     }
+};
+
+/**
+ * GET /api/integrations/bonvoice/calls?startDate&endDate (IST yyyy-MM-dd)&userId&page&limit
+ * Calls placed or received through Bonvoice. Admins see everyone; others see their own team.
+ */
+export const getCalls = async (req: Request, res: Response) => {
+    try {
+        const user = (req as any).user;
+        const orgId = orgIdFor(req);
+        const q = req.query as Record<string, string | undefined>;
+        const istDay = (d: string, endOfDay: boolean) => {
+            const base = new Date(`${d}T00:00:00.000Z`);
+            if (Number.isNaN(base.getTime())) return null;
+            base.setUTCMinutes(base.getUTCMinutes() - 330 + (endOfDay ? 24 * 60 : 0));
+            return base;
+        };
+        const from = q.startDate ? istDay(q.startDate, false) : null;
+        const to = q.endDate ? istDay(q.endDate, true) : null;
+        const page = Math.max(1, parseInt(q.page || '1', 10) || 1);
+        const limit = Math.min(200, Math.max(1, parseInt(q.limit || '50', 10) || 50));
+
+        const where: any = {
+            organisationId: orgId,
+            isDeleted: false,
+            type: 'call',
+            callSessionId: { startsWith: 'bv_' },
+            ...(from || to ? { date: { ...(from ? { gte: from } : {}), ...(to ? { lt: to } : {}) } } : {}),
+        };
+        if (!isAdmin(user)) {
+            const visible = await getVisibleUserIds(user.id);
+            where.createdById = { in: visible };
+        }
+        if (q.userId) {
+            where.createdById = where.createdById?.in
+                ? (where.createdById.in.includes(q.userId) ? q.userId : '__none__')
+                : q.userId;
+        }
+
+        const [items, total, all] = await Promise.all([
+            prisma.interaction.findMany({
+                where,
+                orderBy: { date: 'desc' },
+                skip: (page - 1) * limit,
+                take: limit,
+                select: {
+                    id: true, date: true, direction: true, callStatus: true, duration: true, hardwareDuration: true,
+                    phoneNumber: true, recordingUrl: true, description: true,
+                    lead: { select: { id: true, firstName: true, lastName: true } },
+                    createdBy: { select: { id: true, firstName: true, lastName: true } },
+                },
+            }),
+            prisma.interaction.count({ where }),
+            prisma.interaction.findMany({ where, select: { callStatus: true, hardwareDuration: true, direction: true } }),
+        ]);
+
+        const summary = {
+            total,
+            connected: all.filter((c) => (c.hardwareDuration || 0) > 0).length,
+            notConnected: all.filter((c) => !(c.hardwareDuration || 0) && c.callStatus !== 'initiated').length,
+            inProgress: all.filter((c) => c.callStatus === 'initiated' || c.callStatus === 'answered').length,
+            inbound: all.filter((c) => c.direction === 'inbound').length,
+            talkSeconds: all.reduce((s, c) => s + (c.hardwareDuration || 0), 0),
+        };
+        res.json({ items, total, page, limit, summary });
+    } catch (error) { res.status(400).json({ message: (error as Error).message }); }
 };
