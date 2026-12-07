@@ -10,6 +10,7 @@ import { getPublicDailySummary } from '../controllers/dailySummaryController';
 import { submitEnquiry } from '../controllers/enquiryController';
 import { chatWithPublicAssistant } from '../controllers/publicChatController';
 import rateLimit from 'express-rate-limit';
+import { webhook as bonvoiceWebhook } from '../controllers/bonvoiceController';
 import { isRecaptchaEnabled, recaptchaConfig } from '../middleware/recaptcha';
 
 const router = express.Router();
@@ -195,6 +196,9 @@ router.post('/meta/payload/:orgId', async (req, res) => {
         res.status(500).json({ message: 'Failed to process webhook' });
     }
 });
+
+// Bonvoice call events (per-org secret key in the URL; Bonvoice does not sign webhooks)
+router.post('/bonvoice/webhook/:key', bonvoiceWebhook);
 
 export default router;
 

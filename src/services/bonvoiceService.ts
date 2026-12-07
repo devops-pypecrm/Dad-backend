@@ -1,87 +1,90 @@
+import crypto from 'crypto';
 import prisma from '../config/prisma';
 import { decrypt, encrypt } from '../utils/encryption';
 
+/**
+ * Per-organisation Bonvoice settings, stored in Organisation.integrations.bonvoice.
+ * Each client connects its OWN Bonvoice account (username/password of the
+ * Bonvoice PBX portal) — PypeCRM never holds a shared Bonvoice account.
+ *
+ * Per-user agent number (the phone Bonvoice rings first in a click-to-call)
+ * lives in User.integrations.bonvoice.agentNumber, falling back to User.phone.
+ */
+
 export interface BonvoiceConfigInput {
-    apiBaseUrl: string;
-    accountId: string;
-    apiKey?: string;
-    defaultDid?: string;
-    defaultDepartmentId?: string;
-    webhookSecret?: string;
-    recordingEnabled?: boolean;
-    createUnknownLeads?: boolean;
-    missedCallFollowUp?: boolean;
+    username?: string;
+    password?: string;
+    callerId?: string;      // DID shown to both legs (legACallerID / legBCallerID)
+    channelId?: string;     // legA/legBChannelID, Bonvoice default "1"
 }
 
 export interface BonvoiceAgentMappingInput {
-    agentId?: string;
-    extension?: string;
-    departmentId?: string;
+    agentNumber?: string;
     isActive?: boolean;
 }
 
-const encrypted = (value?: string) => !!value && value.split(':').length === 3;
-
-const validateBaseUrl = (value: string) => {
-    let url: URL;
-    try { url = new URL(value); } catch { throw new Error('Enter a valid Bonvoice API URL'); }
-    if (url.protocol !== 'https:') throw new Error('Bonvoice API URL must use HTTPS');
-    if (url.username || url.password) throw new Error('Credentials must not be included in the API URL');
-    return url.origin + url.pathname.replace(/\/$/, '');
-};
+const isEncrypted = (value?: string) => !!value && value.split(':').length === 3;
 
 export const getBonvoiceConfig = async (organisationId: string) => {
     const org = await prisma.organisation.findUnique({ where: { id: organisationId }, select: { integrations: true } });
     return ((org?.integrations as any)?.bonvoice || null) as any;
 };
 
+export const webhookUrlFor = (webhookKey: string) => {
+    const base = (process.env.API_PUBLIC_URL || process.env.CLIENT_URL || 'https://pypecrm.com').replace(/\/$/, '');
+    return `${base}/api/public/bonvoice/webhook/${webhookKey}`;
+};
+
 export const getPublicBonvoiceConfig = async (organisationId: string) => {
     const config = await getBonvoiceConfig(organisationId);
     if (!config) return { configured: false, connected: false };
     return {
-        configured: !!(config.apiBaseUrl && config.accountId && config.apiKey),
+        configured: !!(config.username && config.password && config.callerId),
         connected: config.connected === true,
-        apiBaseUrl: config.apiBaseUrl || '',
-        accountId: config.accountId || '',
-        hasApiKey: !!config.apiKey,
-        defaultDid: config.defaultDid || '',
-        defaultDepartmentId: config.defaultDepartmentId || '',
-        hasWebhookSecret: !!config.webhookSecret,
-        recordingEnabled: config.recordingEnabled !== false,
-        createUnknownLeads: config.createUnknownLeads === true,
-        missedCallFollowUp: config.missedCallFollowUp === true,
+        username: config.username || '',
+        hasPassword: !!config.password,
+        callerId: config.callerId || '',
+        channelId: config.channelId || '1',
+        webhookUrl: config.webhookKey ? webhookUrlFor(config.webhookKey) : null,
         connectedAt: config.connectedAt || null,
-        apiContractReady: false,
+        lastError: config.lastError || null,
     };
 };
 
-export const saveBonvoiceConfig = async (organisationId: string, input: BonvoiceConfigInput) => {
+const updateBonvoice = async (organisationId: string, patch: Record<string, any>) => {
     const org = await prisma.organisation.findUnique({ where: { id: organisationId }, select: { integrations: true } });
     if (!org) throw new Error('Organisation not found');
     const integrations = { ...((org.integrations as any) || {}) };
-    const current = integrations.bonvoice || {};
-    if (!input.accountId?.trim()) throw new Error('Bonvoice account ID is required');
-    if (!input.apiKey?.trim() && !current.apiKey) throw new Error('Bonvoice API key is required');
+    integrations.bonvoice = { ...(integrations.bonvoice || {}), ...patch };
+    await prisma.organisation.update({ where: { id: organisationId }, data: { integrations } });
+    return integrations.bonvoice;
+};
 
-    integrations.bonvoice = {
-        ...current,
-        apiBaseUrl: validateBaseUrl(input.apiBaseUrl),
-        accountId: input.accountId.trim(),
-        apiKey: input.apiKey?.trim()
-            ? (encrypted(input.apiKey.trim()) ? input.apiKey.trim() : encrypt(input.apiKey.trim()))
-            : current.apiKey,
-        defaultDid: input.defaultDid?.trim() || null,
-        defaultDepartmentId: input.defaultDepartmentId?.trim() || null,
-        webhookSecret: input.webhookSecret?.trim()
-            ? (encrypted(input.webhookSecret.trim()) ? input.webhookSecret.trim() : encrypt(input.webhookSecret.trim()))
-            : current.webhookSecret,
-        recordingEnabled: input.recordingEnabled !== false,
-        createUnknownLeads: input.createUnknownLeads === true,
-        missedCallFollowUp: input.missedCallFollowUp === true,
+export const markBonvoiceStatus = (organisationId: string, connected: boolean, lastError: string | null) =>
+    updateBonvoice(organisationId, {
+        connected,
+        lastError,
+        ...(connected ? { connectedAt: new Date().toISOString() } : {}),
+    });
+
+export const saveBonvoiceConfig = async (organisationId: string, input: BonvoiceConfigInput) => {
+    const current = (await getBonvoiceConfig(organisationId)) || {};
+    const username = input.username?.trim();
+    const password = input.password?.trim();
+    const callerId = input.callerId?.replace(/[^0-9+]/g, '');
+    if (!username) throw new Error('Bonvoice username is required');
+    if (!password && !current.password) throw new Error('Bonvoice password is required');
+    if (!callerId) throw new Error('Caller ID (your Bonvoice DID number) is required');
+
+    await updateBonvoice(organisationId, {
+        username,
+        password: password ? (isEncrypted(password) ? password : encrypt(password)) : current.password,
+        callerId,
+        channelId: input.channelId?.trim() || '1',
+        webhookKey: current.webhookKey || crypto.randomBytes(18).toString('hex'),
         connected: false,
         updatedAt: new Date().toISOString(),
-    };
-    await prisma.organisation.update({ where: { id: organisationId }, data: { integrations } });
+    });
     return getPublicBonvoiceConfig(organisationId);
 };
 
@@ -90,20 +93,13 @@ export const removeBonvoiceConfig = async (organisationId: string) => {
     if (!org) throw new Error('Organisation not found');
     const integrations = { ...((org.integrations as any) || {}) };
     delete integrations.bonvoice;
-    await prisma.$transaction([
-        prisma.organisation.update({ where: { id: organisationId }, data: { integrations } }),
-        ...((await prisma.user.findMany({ where: { organisationId }, select: { id: true, integrations: true } })).map(user => {
-            const userIntegrations = { ...((user.integrations as any) || {}) };
-            delete userIntegrations.bonvoice;
-            return prisma.user.update({ where: { id: user.id }, data: { integrations: userIntegrations } });
-        })),
-    ]);
+    await prisma.organisation.update({ where: { id: organisationId }, data: { integrations } });
 };
 
 export const listBonvoiceAgentMappings = async (organisationId: string) => {
     const users = await prisma.user.findMany({
-        where: { organisationId, isDeleted: false },
-        select: { id: true, firstName: true, lastName: true, email: true, phone: true, isActive: true, integrations: true },
+        where: { organisationId, isDeleted: false, isActive: true },
+        select: { id: true, firstName: true, lastName: true, email: true, phone: true, integrations: true },
         orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
     });
     return users.map(({ integrations, ...user }) => ({ ...user, mapping: (integrations as any)?.bonvoice || null }));
@@ -113,16 +109,11 @@ export const saveBonvoiceAgentMapping = async (organisationId: string, userId: s
     const user = await prisma.user.findFirst({ where: { id: userId, organisationId, isDeleted: false }, select: { id: true, integrations: true } });
     if (!user) throw new Error('User was not found in this organisation');
     const integrations = { ...((user.integrations as any) || {}) };
-    if (!input.agentId?.trim() && !input.extension?.trim()) {
+    const agentNumber = input.agentNumber?.replace(/[^0-9+]/g, '');
+    if (!agentNumber) {
         delete integrations.bonvoice;
     } else {
-        integrations.bonvoice = {
-            agentId: input.agentId?.trim() || null,
-            extension: input.extension?.trim() || null,
-            departmentId: input.departmentId?.trim() || null,
-            isActive: input.isActive !== false,
-            updatedAt: new Date().toISOString(),
-        };
+        integrations.bonvoice = { agentNumber, isActive: input.isActive !== false, updatedAt: new Date().toISOString() };
     }
     await prisma.user.update({ where: { id: user.id }, data: { integrations } });
     return integrations.bonvoice || null;
@@ -130,11 +121,19 @@ export const saveBonvoiceAgentMapping = async (organisationId: string, userId: s
 
 export const getBonvoiceCredentials = async (organisationId: string) => {
     const config = await getBonvoiceConfig(organisationId);
-    if (!config?.apiBaseUrl || !config?.accountId || !config?.apiKey) return null;
+    if (!config?.username || !config?.password) return null;
     return {
-        apiBaseUrl: config.apiBaseUrl as string,
-        accountId: config.accountId as string,
-        apiKey: decrypt(config.apiKey),
-        webhookSecret: config.webhookSecret ? decrypt(config.webhookSecret) : null,
+        username: config.username as string,
+        password: decrypt(config.password) as string,
+        callerId: (config.callerId || '') as string,
+        channelId: (config.channelId || '1') as string,
     };
+};
+
+export const findOrgByWebhookKey = async (webhookKey: string) => {
+    if (!/^[a-f0-9]{36}$/.test(webhookKey)) return null;
+    return prisma.organisation.findFirst({
+        where: { isDeleted: false, integrations: { path: ['bonvoice', 'webhookKey'], equals: webhookKey } },
+        select: { id: true },
+    });
 };

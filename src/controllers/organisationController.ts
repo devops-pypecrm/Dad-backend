@@ -237,8 +237,7 @@ export const getOrganisation = async (req: Request, res: Response) => {
                     integrations.gallabox.apiSecret = '[HIDDEN]';
                 }
                 if (integrations.bonvoice) {
-                    integrations.bonvoice.apiKey = '[HIDDEN]';
-                    integrations.bonvoice.webhookSecret = '[HIDDEN]';
+                    integrations.bonvoice = { ...integrations.bonvoice, password: '[HIDDEN]', webhookKey: '[HIDDEN]' };
                 }
                 sanitizedOrg.integrations = integrations;
             }
