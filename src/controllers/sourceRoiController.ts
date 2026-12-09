@@ -185,17 +185,18 @@ type LeadRow = {
     campaignId: string | null; campaignName: string | null; formId: string | null; formName: string | null;
 };
 
-export const getSourceRoiReport = async (req: Request, res: Response) => {
-    try {
-        const user = (req as any).user;
-        const orgId = getOrgId(user);
-        if (!orgId) return res.status(400).json({ message: 'Organisation ID is required' });
+export type SourceRoiQuery = { startDate?: string; endDate?: string; source?: string; campaign?: string; branchId?: string; lostStatuses?: string };
 
-        const { startDate, endDate, source, campaign, branchId } = req.query as Record<string, string | undefined>;
+/** The whole report as data, so other modules (AI Insights) can reuse it. `user` decides visibility. */
+export async function buildSourceRoiReport(user: any, query: SourceRoiQuery) {
+        const orgId = getOrgId(user);
+        if (!orgId) throw new Error('Organisation ID is required');
+
+        const { startDate, endDate, source, campaign, branchId } = query;
         // Which lead statuses count as "lost" — orgs use their own dead-lead statuses
         // (e.g. not_interested, invalid), so the page lets the user pick; default 'lost'.
         const lostStatuses = new Set(
-            (req.query.lostStatuses as string | undefined)?.split(',').map((x) => x.trim()).filter(Boolean) || ['lost'],
+            query.lostStatuses?.split(',').map((x) => x.trim()).filter(Boolean) || ['lost'],
         );
         const range = istRange(startDate, endDate);
 
@@ -399,7 +400,7 @@ export const getSourceRoiReport = async (req: Request, res: Response) => {
         for (const s of ((org?.leadStatuses as any[]) || [])) if (s?.id) statusLabels[s.id] = s.label || s.id;
         const currencies = [...new Set(meta.campaigns.map((c) => c.currency).filter(Boolean))];
 
-        res.json({
+        return {
             startDate: range.since,
             endDate: range.until,
             filters: { source: source || null, campaign: campaign || null, branchId: branchId || null, lostStatuses: [...lostStatuses] },
@@ -419,7 +420,14 @@ export const getSourceRoiReport = async (req: Request, res: Response) => {
             }).sort((a, b) => b.leads - a.leads),
             campaigns,
             users,
-        });
+        };
+}
+
+export const getSourceRoiReport = async (req: Request, res: Response) => {
+    try {
+        const user = (req as any).user;
+        if (!getOrgId(user)) return res.status(400).json({ message: 'Organisation ID is required' });
+        res.json(await buildSourceRoiReport(user, req.query as SourceRoiQuery));
     } catch (error) {
         console.error('getSourceRoiReport error:', error);
         res.status(500).json({ message: 'Failed to load source report' });

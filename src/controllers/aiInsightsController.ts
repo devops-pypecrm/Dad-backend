@@ -22,7 +22,7 @@ export const recommendations = handle((o, q) => svc.recommendations(o, q));
 export const chat = handle((o, q, req) => {
     const { message, history } = req.body || {};
     if (!message || typeof message !== 'string') throw new Error('Type a question');
-    return svc.chat(o, { ...q, ...(req.body?.startDate ? { startDate: req.body.startDate, endDate: req.body.endDate } : {}) }, Array.isArray(history) ? history : [], message);
+    return svc.chat(o, { ...q, ...(req.body?.startDate ? { startDate: req.body.startDate, endDate: req.body.endDate } : {}) }, Array.isArray(history) ? history : [], message, (req as any).user);
 });
 export const getSettings = handle((o) => getPublicOrgAiConfig(o));
 export const saveSettings = handle((o, _q, req) => saveOrgAiConfig(o, req.body || {}));

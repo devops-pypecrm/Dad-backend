@@ -1,4 +1,5 @@
-import { complete, completeJson, Msg } from './llm';
+import { complete, completeJson, completeWithTools, Msg } from './llm';
+import { runTool, TOOL_DEFS, ToolCtx } from './tools';
 import { feedbackMessages, istRange, overviewData, pipelineData, Range, teamData } from './data';
 
 const CACHE_MS = 20 * 60 * 1000;
@@ -141,20 +142,40 @@ function ruleRecs(s: any): Recommendation[] {
 }
 
 // ─── Chat assistant ──────────────────────────────────────────────────────────
-export async function chat(orgId: string, q: Query, history: { role: 'user' | 'assistant'; content: string }[], message: string) {
+export async function chat(orgId: string, q: Query, history: { role: 'user' | 'assistant'; content: string }[], message: string, user?: any) {
+    const r = istRange(q.startDate, q.endDate);
+    const todayIst = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
+    const past = history.slice(-8).map((h) => ({ role: h.role === 'assistant' ? 'assistant' : 'user', content: String(h.content).slice(0, 2000) }) as Msg);
+    const question: Msg = { role: 'user', content: message.slice(0, 2000) };
+
+    // 1) Agent mode: the model looks up whatever it needs through read-only, org-scoped tools.
+    if (user) {
+        const ctx: ToolCtx = { orgId, user, startDate: q.startDate, endDate: q.endDate };
+        const system = `You are the AI analyst inside a CRM, answering the organisation admin. Today is ${todayIst}. The period selected on screen is ${r.label}; use it unless the user asks for other dates.
+You have read-only tools over this organisation's live CRM data, including real Meta ad spend. ALWAYS call the tools to get facts before answering; never say data is missing until you have checked the relevant tool.
+- Lead cost, ad spend, cost per lead, ROI, campaigns, or "which staff is not giving return on paid leads" → get_source_roi (its "staff" list has each person's adSpend, revenue, profit and roiPercent).
+- Staff activity and conversion → get_team_performance. Totals and trends → get_overview. Stuck deals and idle leads → get_pipeline.
+- Specific leads → search_leads / get_lead_details. Breakdowns → count_leads. Follow-ups → list_follow_ups. Deals → list_deals.
+${RULES} Keep answers under 200 words; use short bullet lists or a small table when comparing people. When you judge a person, give the numbers behind it.`;
+        const ai = await completeWithTools(orgId, [{ role: 'system', content: system }, ...past, question], TOOL_DEFS, (n, a) => runTool(ctx, n, a), { maxTokens: 1500, temperature: 0.2 });
+        if (ai?.text) return { answer: ai.text, aiProvider: ai.via };
+    }
+
+    // 2) Fallback: one-shot answer over a prepared data snapshot.
     const [ov, tm, pl] = await Promise.all([overview(orgId, q), team(orgId, q), pipeline(orgId, q)]);
+    const roi = user ? await runTool({ orgId, user, startDate: q.startDate, endDate: q.endDate }, 'get_source_roi', {}) : null;
     const context = {
         period: ov.range,
         totals: ov.current, previousPeriod: ov.previous, overdueFollowUps: ov.overdueFollowUps,
         sources: ov.sources.slice(0, 12), dailyTrend: ov.trend,
         team: tm.members.slice(0, 40),
         pipeline: { stuckDealsTotal: pl.stuckDealsTotal, topStuckDeals: pl.stuckDeals.slice(0, 10), idleLeadsTotal: pl.idleLeadsTotal, topIdleLeads: pl.idleLeads.slice(0, 10), openByStage: pl.openPipeline, bestSources: pl.bestSources },
+        ...(roi ? { sourceRoiWithAdSpend: JSON.parse(roi) } : {}),
     };
     const msgs: Msg[] = [
-        { role: 'system', content: `You are the AI analyst inside a CRM, answering the organisation admin. ${RULES} Answer from the CRM data below (period ${ov.range}; "previousPeriod" is the same length just before it). If the data cannot answer the question, say what is missing instead of guessing. Keep answers under 150 words; use short bullet lists when comparing people or numbers.\n\nCRM DATA:\n${JSON.stringify(context)}` },
-        ...history.slice(-8).map((h) => ({ role: h.role, content: String(h.content).slice(0, 2000) }) as Msg),
-        { role: 'user', content: message.slice(0, 2000) },
+        { role: 'system', content: `You are the AI analyst inside a CRM, answering the organisation admin. ${RULES} Answer from the CRM data below (period ${ov.range}; "previousPeriod" is the same length just before it; "sourceRoiWithAdSpend" has real ad spend, cost per lead and ROI per source, campaign and staff member). If the data cannot answer the question, say what is missing instead of guessing. Keep answers under 200 words; use short bullet lists when comparing people or numbers.\n\nCRM DATA:\n${JSON.stringify(context)}` },
+        ...past, question,
     ];
-    const r = await complete(orgId, msgs, { maxTokens: 700, temperature: 0.3 });
-    return { answer: r?.text || 'The AI could not answer right now. Check AI Settings or try again in a minute.', aiProvider: r?.via || null };
+    const res = await complete(orgId, msgs, { maxTokens: 900, temperature: 0.3 });
+    return { answer: res?.text || 'The AI could not answer right now. Check AI Settings or try again in a minute.', aiProvider: res?.via || null };
 }

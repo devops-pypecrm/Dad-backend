@@ -157,6 +157,111 @@ export async function complete(organisationId: string, messages: Msg[], o: CallO
     return callPlatform(messages, o);
 }
 
+// ─── Tool calling (the chat looks up CRM data itself) ───────────────────────
+
+export interface ToolDef { name: string; description: string; parameters: any }
+export type ToolExec = (name: string, args: any) => Promise<string>;
+const MAX_STEPS = 6;
+
+async function agentOpenAi(baseUrl: string, apiKey: string | null, model: string, messages: Msg[], tools: ToolDef[], exec: ToolExec, o: CallOpts): Promise<string> {
+    const url = `${baseUrl.replace(/\/$/, '')}/chat/completions`;
+    const headers = { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) };
+    const msgs: any[] = messages.map((m) => ({ ...m }));
+    for (let step = 0; step <= MAX_STEPS; step++) {
+        const last = step === MAX_STEPS; // final turn: no more lookups, answer with what we have
+        const r = await axios.post(url, {
+            model, messages: msgs, temperature: o.temperature ?? 0.3, max_tokens: o.maxTokens ?? 1500,
+            ...(last ? {} : { tools: tools.map((t) => ({ type: 'function', function: t })), tool_choice: 'auto' }),
+        }, { timeout: 90000, headers });
+        const m = r.data?.choices?.[0]?.message || {};
+        const calls = m.tool_calls || [];
+        if (!calls.length) return (m.content || '').trim();
+        msgs.push({ role: 'assistant', content: m.content || '', tool_calls: calls });
+        for (const c of calls) {
+            let args: any = {};
+            try { args = JSON.parse(c.function?.arguments || '{}'); } catch { /* model sent bad JSON */ }
+            msgs.push({ role: 'tool', tool_call_id: c.id, name: c.function?.name, content: await exec(c.function?.name, args) });
+        }
+    }
+    return '';
+}
+
+/** Gemini wants upper-case schema types and no unsupported keywords. */
+function geminiSchema(x: any): any {
+    if (Array.isArray(x)) return x.map(geminiSchema);
+    if (!x || typeof x !== 'object') return x;
+    const out: any = {};
+    for (const [k, v] of Object.entries(x)) {
+        if (k === 'additionalProperties') continue;
+        out[k] = k === 'type' && typeof v === 'string' ? v.toUpperCase() : geminiSchema(v);
+    }
+    if (out.type === 'OBJECT' && out.properties && !Object.keys(out.properties).length) delete out.properties;
+    return out;
+}
+
+async function agentGemini(apiKey: string, model: string, messages: Msg[], tools: ToolDef[], exec: ToolExec, o: CallOpts): Promise<string> {
+    const system = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
+    const contents: any[] = messages.filter((m) => m.role !== 'system').map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }));
+    const decl = [{ functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, ...(Object.keys(t.parameters?.properties || {}).length ? { parameters: geminiSchema(t.parameters) } : {}) })) }];
+    for (let step = 0; step <= MAX_STEPS; step++) {
+        const last = step === MAX_STEPS;
+        const r = await axios.post(
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${apiKey}`,
+            {
+                ...(system ? { system_instruction: { parts: [{ text: system }] } } : {}),
+                contents, ...(last ? {} : { tools: decl }),
+                generationConfig: { temperature: o.temperature ?? 0.3, maxOutputTokens: o.maxTokens ?? 1500 },
+            },
+            { timeout: 60000 }
+        );
+        const parts: any[] = r.data?.candidates?.[0]?.content?.parts || [];
+        const calls = parts.filter((p) => p.functionCall);
+        if (!calls.length) return parts.map((p) => p.text || '').join('').trim();
+        contents.push({ role: 'model', parts });
+        const responses = [];
+        for (const p of calls) {
+            const out = await exec(p.functionCall.name, p.functionCall.args || {});
+            let parsed: any; try { parsed = JSON.parse(out); } catch { parsed = out; }
+            responses.push({ functionResponse: { name: p.functionCall.name, response: { result: parsed } } });
+        }
+        contents.push({ role: 'user', parts: responses });
+    }
+    return '';
+}
+
+async function agentProvider(kind: Exclude<ProviderKind, 'platform'>, key: string | null, model: string | null, baseUrl: string | null, messages: Msg[], tools: ToolDef[], exec: ToolExec, o: CallOpts) {
+    const m = model || DEFAULT_MODELS[kind];
+    if (kind === 'gemini') return agentGemini(key!, m, messages, tools, exec, o);
+    if (kind === 'groq') return agentOpenAi('https://api.groq.com/openai/v1', key, m, messages, tools, exec, o);
+    return agentOpenAi(baseUrl!, key, m, messages, tools, exec, o);
+}
+
+/**
+ * Like complete(), but the model may call read-only tools to fetch CRM data.
+ * Order: the org's own provider, then PypeCRM's Groq, then PypeCRM's Gemini. Never throws.
+ */
+export async function completeWithTools(organisationId: string, messages: Msg[], tools: ToolDef[], exec: ToolExec, o: CallOpts = {}): Promise<{ text: string; via: string } | null> {
+    const cfg = await getOrgAiConfig(organisationId);
+    const tries: { kind: Exclude<ProviderKind, 'platform'>; key: string | null; model: string | null; baseUrl: string | null; via: string }[] = [];
+    if (cfg.provider !== 'platform') tries.push({ kind: cfg.provider, key: cfg.apiKey || null, model: cfg.model || null, baseUrl: cfg.baseUrl || null, via: label(cfg.provider) });
+    if (process.env.GROQ_API_KEY) {
+        for (const model of [...new Set([process.env.GROQ_MODEL, DEFAULT_MODELS.groq].filter(Boolean))] as string[]) {
+            tries.push({ kind: 'groq', key: process.env.GROQ_API_KEY, model, baseUrl: null, via: 'PypeCRM AI (Groq)' });
+        }
+    }
+    if (process.env.GEMINI_API_KEY) tries.push({ kind: 'gemini', key: process.env.GEMINI_API_KEY, model: null, baseUrl: null, via: 'PypeCRM AI (Gemini)' });
+    for (const t of tries) {
+        try {
+            const text = await agentProvider(t.kind, t.key, t.model, t.baseUrl, messages, tools, exec, o);
+            if (text) return { text, via: t.via };
+        } catch (e) {
+            const d = (e as any).response?.data;
+            console.warn(`[aiInsights] tools via ${t.via} failed:`, (e as any).response?.status || (e as Error).message, JSON.stringify(d?.error || d || '').slice(0, 200));
+        }
+    }
+    return null;
+}
+
 /** JSON helper: tolerant of models that wrap JSON in prose or code fences. */
 export async function completeJson<T>(organisationId: string, system: string, user: string, maxTokens = 1500): Promise<{ data: T; via: string } | null> {
     const r = await complete(organisationId, [{ role: 'system', content: system + '\nReply with JSON only.' }, { role: 'user', content: user }], { json: true, maxTokens, temperature: 0.3 });
