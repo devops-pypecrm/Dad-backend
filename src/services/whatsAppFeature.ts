@@ -90,3 +90,15 @@ export const requireBonvoiceFeature = async (req: Request, res: Response, next: 
         next(err);
     }
 };
+
+export const isAiInsightsEnabled = (organisationId: string | null | undefined) => hasFeature(organisationId, 'ai_insights');
+
+/** Express guard for every AI Insights route. */
+export const requireAiInsightsFeature = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+        if (await isAiInsightsEnabled(getOrgId((req as any).user))) return next();
+        res.status(403).json({ message: 'AI Insights is not enabled for your organisation. Contact Pype CRM support to get it switched on.', code: 'AI_INSIGHTS_NOT_ENABLED' });
+    } catch (err) {
+        next(err);
+    }
+};

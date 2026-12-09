@@ -26,6 +26,11 @@ export const PLATFORM_FEATURES: PlatformFeature[] = [
         description: 'A separate AI section in the sidebar for admins: voice and chat assistant over live CRM data, daily briefing, hot-lead picks, smart message drafting, lead summaries, pipeline forecast and deal-risk alerts, and team coaching. When off, the organisation sees none of it and its endpoints are blocked.'
     },
     {
+        key: 'ai_insights',
+        label: 'AI Insights',
+        description: 'A separate AI Insights section in the sidebar for admins: AI analysis of sales, lead, meeting and activity reports, team performance ranking, stuck deals and idle leads, customer feedback sentiment, smart recommendations and an AI chat over live CRM data. The organisation can use PypeCRM AI or connect its own Gemini, Groq or self-hosted (e.g. Hostinger) AI. When off, the organisation sees none of it and its endpoints are blocked.'
+    },
+    {
         key: 'happilee',
         label: 'Happilee',
         description: 'A separate Happilee section in the sidebar: connect the organisation\'s Happilee API key, browse templates, send template messages to leads, broadcast to many leads, sync contacts and tags, and a message log with delivery status. When off, the organisation sees none of it and its endpoints are blocked.'
