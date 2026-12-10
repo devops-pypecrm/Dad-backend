@@ -2,7 +2,8 @@ import { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import prisma from '../config/prisma';
 import { getOrgId } from '../utils/hierarchyUtils';
-import { getOrCreateSettings, botCall, handleInbound, handleHumanReply, updateStatus, DEFAULT_PROMPT } from '../services/waBot/service';
+import { getOrCreateSettings, botCall, handleInbound, handleHumanReply, recordSent, updateStatus } from '../services/waBot/service';
+import { sanitizePersona } from '../services/waBot/persona';
 
 const orgOf = (req: Request) => getOrgId((req as any).user) as string;
 const fail = (res: Response, e: unknown) => res.status(500).json({ message: (e as Error).message });
@@ -21,6 +22,14 @@ export const internalInbound = async (req: Request, res: Response) => {
         const { orgId, phone, name, text, waMessageId } = req.body || {};
         if (!orgId) return res.status(400).json({ message: 'orgId required' });
         res.json(await handleInbound(orgId, { phone, name, text, waMessageId }));
+    } catch (e) { fail(res, e); }
+};
+
+export const internalSent = async (req: Request, res: Response) => {
+    try {
+        const { orgId, phone, text, waMessageId, meta } = req.body || {};
+        if (!orgId || !phone || !text) return res.status(400).json({ message: 'orgId, phone and text required' });
+        res.json(await recordSent(orgId, phone, text, waMessageId || null, meta));
     } catch (e) { fail(res, e); }
 };
 
@@ -52,7 +61,7 @@ export const internalSessions = async (_req: Request, res: Response) => {
 
 const publicSettings = (s: any) => ({
     enabled: s.enabled, status: s.status, connectedNumber: s.connectedNumber, businessName: s.businessName || '',
-    systemPrompt: s.systemPrompt || '', defaultPrompt: DEFAULT_PROMPT, dailyChatCap: s.dailyChatCap, minDelaySec: s.minDelaySec,
+    systemPrompt: s.systemPrompt || '', persona: sanitizePersona(s.persona), dailyChatCap: s.dailyChatCap, minDelaySec: s.minDelaySec,
     maxDelaySec: s.maxDelaySec, historyLimit: s.historyLimit, maxReplyTokens: s.maxReplyTokens, pauseHoursOnHuman: s.pauseHoursOnHuman,
     notifyUserId: s.notifyUserId, notifyPhone: s.notifyPhone || '', lastError: s.lastError, lastConnectedAt: s.lastConnectedAt,
 });
@@ -74,6 +83,7 @@ export const updateSettings = async (req: Request, res: Response) => {
         const data: any = {};
         if (typeof b.businessName === 'string') data.businessName = b.businessName.slice(0, 120);
         if (typeof b.systemPrompt === 'string') data.systemPrompt = b.systemPrompt.slice(0, 4000) || null;
+        if (b.persona !== undefined) data.persona = sanitizePersona(b.persona);
         if (b.dailyChatCap !== undefined) data.dailyChatCap = clamp(b.dailyChatCap, 1, 500, cur.dailyChatCap);
         if (b.minDelaySec !== undefined) data.minDelaySec = clamp(b.minDelaySec, 2, 120, cur.minDelaySec);
         if (b.maxDelaySec !== undefined) data.maxDelaySec = clamp(b.maxDelaySec, 3, 300, cur.maxDelaySec);

@@ -5,6 +5,7 @@ import * as c from '../controllers/waBotController';
 export const waBotInternalRouter = express.Router();
 waBotInternalRouter.use(c.botAuth);
 waBotInternalRouter.post('/inbound', c.internalInbound);
+waBotInternalRouter.post('/sent', c.internalSent);
 waBotInternalRouter.post('/human', c.internalHuman);
 waBotInternalRouter.post('/status', c.internalStatus);
 waBotInternalRouter.get('/sessions', c.internalSessions);

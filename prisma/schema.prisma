@@ -2993,6 +2993,7 @@ model WaBotSettings {
   pauseHoursOnHuman  Int      @default(12)
   notifyUserId       String? // CRM user alerted when a serious lead is found
   notifyPhone        String? // optional WhatsApp number to ping (digits only)
+  persona            Json? // character, knowledge and conversation flow (see waBot/persona.ts)
   lastError          String?
   lastConnectedAt    DateTime?
   createdAt          DateTime @default(now())

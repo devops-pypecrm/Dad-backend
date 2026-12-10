@@ -3,6 +3,7 @@ import prisma from '../../config/prisma';
 import { complete, Msg } from '../aiInsights/llm';
 import { DuplicateLeadService } from '../duplicateLeadService';
 import { NotificationService } from '../notificationService';
+import { buildSystemPrompt, sanitizePersona } from './persona';
 
 /**
  * Brain of the WhatsApp auto-reply bot. The separate Dad-wa-bot service only carries
@@ -16,18 +17,15 @@ import { NotificationService } from '../notificationService';
 const STOP_WORDS = /^\s*(stop|unsubscribe|opt ?out|no more|don'?t message)\b/i;
 const MAX_INBOUND_CHARS = 2000;
 
-export const DEFAULT_PROMPT = `You are a friendly assistant answering WhatsApp enquiries for {business}.
-Rules:
-- Keep each reply short (1-3 sentences), warm and natural, in the same language the customer writes in.
-- Never quote prices, discounts or promise deals. Say the team will share details.
-- Find out, one question at a time: their name, their business, what they need, and a rough budget range.
-- Do not invent facts about the company. If you do not know, say the team will get back to them.
-- If they ask for a human, are upset, or the question is outside enquiries, hand over to a human.`;
-
 const BOT_URL = () => process.env.WA_BOT_URL || 'http://127.0.0.1:5055';
 const secret = () => process.env.WA_BOT_SECRET || '';
 
 const startOfDay = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
+function cleanCollected(c: Record<string, unknown>): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(c).slice(0, 16)) if (v && typeof v !== 'object' && /^[a-z0-9_]{1,30}$/.test(k)) out[k] = String(v).slice(0, 200);
+    return out;
+}
 const digits = (s: string) => String(s || '').replace(/\D/g, '');
 
 export async function getOrCreateSettings(orgId: string) {
@@ -116,7 +114,7 @@ export interface InboundResult {
     reply?: string;
     delayMs?: number;
     typingMs?: number;
-    alert?: { phone: string; text: string } | null;
+    meta?: { serious: boolean; handoff: boolean; label: string; need: string };
 }
 
 export async function handleInbound(orgId: string, input: { phone: string; name?: string | null; text: string; waMessageId?: string | null }): Promise<InboundResult> {
@@ -159,13 +157,9 @@ export async function handleInbound(orgId: string, input: { phone: string; name?
     const rows = await prisma.waBotMessage.findMany({ where: { chatId: chat.id }, orderBy: { createdAt: 'desc' }, take: s.historyLimit });
     const history: Msg[] = rows.reverse().map((m) => ({ role: m.direction === 'in' ? 'user' : 'assistant', content: m.text }));
     const business = s.businessName || 'our company';
-    const system = `${(s.systemPrompt || DEFAULT_PROMPT).replace(/\{business\}/g, business)}
-
-Respond ONLY with JSON: {"reply": string, "collected": {"name": string|null, "business": string|null, "need": string|null, "budget": string|null}, "serious": boolean, "handoff": boolean}
-- "reply": the WhatsApp message to send (plain text, no markdown).
-- "collected": details learned so far across the whole conversation (null if unknown).
-- "serious": true only once they have described what they need AND clearly want to go ahead soon (e.g. ask to start, book, get a call or a quote). A first question, price enquiry or greeting is NOT serious.
-- "handoff": true if a human should take over now (then "reply" should say someone will contact them shortly).`;
+    const persona = sanitizePersona(s.persona);
+    const legacy = (s.systemPrompt || '').replace(/\{business\}/g, business);
+    const system = buildSystemPrompt(persona, business, (chat.collected as any) || null, legacy);
 
     const r = await complete(orgId, [{ role: 'system', content: system }, ...history], { json: true, maxTokens: s.maxReplyTokens, temperature: 0.5 });
     if (!r) return { action: 'ignore', reason: 'ai_unavailable' };
@@ -181,35 +175,22 @@ Respond ONLY with JSON: {"reply": string, "collected": {"name": string|null, "bu
     const serious = !!out?.serious;
     const handoff = !!out?.handoff;
 
-    await prisma.waBotMessage.create({ data: { chatId: chat.id, organisationId: orgId, direction: 'out', text: reply, byBot: true } });
     await prisma.waBotChat.update({
         where: { id: chat.id },
         data: {
-            lastBotReplyAt: new Date(),
-            ...(collected ? { collected: { ...((chat.collected as any) || {}), ...Object.fromEntries(Object.entries(collected).filter(([, v]) => v)) } } : {}),
-            ...(serious ? { isSerious: true } : {}),
-            ...(handoff ? { paused: true, pauseReason: 'ai_handoff' } : {}),
+            ...(collected ? { collected: { ...((chat.collected as any) || {}), ...cleanCollected(collected) } } : {}),
         },
     });
     if (leadId && collected) await syncLead(orgId, leadId, collected);
 
-    let alert: InboundResult['alert'] = null;
-    if ((serious || handoff) && !chat.isSerious) {
-        const label = (collected?.name || chat.name || phone) as string;
-        const msg = `${handoff ? 'Needs a human' : 'Serious lead'}: ${label} (+${phone})${collected?.need ? ` – ${collected.need}` : ''}`;
-        try {
-            const lead = leadId ? await prisma.lead.findUnique({ where: { id: leadId }, select: { assignedToId: true } }) : null;
-            const target = s.notifyUserId || lead?.assignedToId;
-            if (target) await NotificationService.send(target, 'WhatsApp bot', msg, 'info');
-        } catch (e) { console.warn('[waBot] notify failed', (e as Error).message); }
-        if (s.notifyPhone) alert = { phone: digits(s.notifyPhone), text: msg };
-    }
+    // Pause / alert only take effect once this reply is really sent (see recordSent)
+    const meta = { serious, handoff, label: String(collected?.name || chat.name || phone), need: collected?.need ? String(collected.need) : '' };
 
     // Human-like pacing: wait 5-20s (configurable), type for a few seconds proportional to length
     const lo = Math.max(1, s.minDelaySec), hi = Math.max(lo, s.maxDelaySec);
     const delayMs = (lo + Math.random() * (hi - lo)) * 1000;
     const typingMs = Math.min(8000, 1500 + reply.length * 40) * (0.8 + Math.random() * 0.4);
-    return { action: 'reply', reply, delayMs: Math.round(delayMs), typingMs: Math.round(typingMs), alert };
+    return { action: 'reply', reply, delayMs: Math.round(delayMs), typingMs: Math.round(typingMs), meta };
 }
 
 /** The owner replied from the phone: pause the bot for this chat. */
@@ -220,4 +201,30 @@ export async function handleHumanReply(orgId: string, phoneIn: string, text: str
     if (!chat) return;
     await prisma.waBotChat.update({ where: { id: chat.id }, data: { pausedUntil: new Date(Date.now() + s.pauseHoursOnHuman * 3600 * 1000), pauseReason: 'human_replied' } });
     if (text) await prisma.waBotMessage.create({ data: { chatId: chat.id, organisationId: orgId, direction: 'out', text: text.slice(0, 2000), byBot: false } });
+}
+
+/** The bot really sent this reply: store it, then apply pause / alerts. Returns an optional ping for the owner's own number. */
+export async function recordSent(orgId: string, phoneIn: string, text: string, waMessageId: string | null, meta?: { serious: boolean; handoff: boolean; label: string; need: string }) {
+    const phone = digits(phoneIn);
+    const chat = await prisma.waBotChat.findUnique({ where: { organisationId_phone: { organisationId: orgId, phone } } });
+    if (!chat) return { alert: null };
+    try {
+        await prisma.waBotMessage.create({ data: { chatId: chat.id, organisationId: orgId, direction: 'out', text: text.slice(0, 2000), byBot: true, waMessageId: waMessageId || null } });
+    } catch (e: any) { if (e?.code !== 'P2002') throw e; }
+    const s = await getOrCreateSettings(orgId);
+    await prisma.waBotChat.update({
+        where: { id: chat.id },
+        data: { lastBotReplyAt: new Date(), ...(meta?.serious ? { isSerious: true } : {}), ...(meta?.handoff ? { paused: true, pauseReason: 'ai_handoff' } : {}) },
+    });
+    let alert: { phone: string; text: string } | null = null;
+    if (meta && (meta.serious || meta.handoff) && !chat.isSerious) {
+        const msg = `${meta.handoff ? 'Needs a human' : 'Serious lead'}: ${meta.label} (+${phone})${meta.need ? ` – ${meta.need}` : ''}`;
+        try {
+            const lead = chat.leadId ? await prisma.lead.findUnique({ where: { id: chat.leadId }, select: { assignedToId: true } }) : null;
+            const target = s.notifyUserId || lead?.assignedToId;
+            if (target) await NotificationService.send(target, 'WhatsApp bot', msg, 'info');
+        } catch (e) { console.warn('[waBot] notify failed', (e as Error).message); }
+        if (s.notifyPhone) alert = { phone: digits(s.notifyPhone), text: msg };
+    }
+    return { alert };
 }
