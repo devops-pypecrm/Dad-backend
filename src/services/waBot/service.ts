@@ -161,7 +161,7 @@ export async function handleInbound(orgId: string, input: { phone: string; name?
 Respond ONLY with JSON: {"reply": string, "collected": {"name": string|null, "business": string|null, "need": string|null, "budget": string|null}, "serious": boolean, "handoff": boolean}
 - "reply": the WhatsApp message to send (plain text, no markdown).
 - "collected": details learned so far across the whole conversation (null if unknown).
-- "serious": true only if they clearly want to buy or book soon.
+- "serious": true only once they have described what they need AND clearly want to go ahead soon (e.g. ask to start, book, get a call or a quote). A first question, price enquiry or greeting is NOT serious.
 - "handoff": true if a human should take over now (then "reply" should say someone will contact them shortly).`;
 
     const r = await complete(orgId, [{ role: 'system', content: system }, ...history], { json: true, maxTokens: s.maxReplyTokens, temperature: 0.5 });
