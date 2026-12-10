@@ -35,10 +35,13 @@ export async function getOrCreateSettings(orgId: string) {
 }
 
 export async function updateStatus(orgId: string, status: string, extra: { number?: string | null; error?: string | null } = {}) {
-    await getOrCreateSettings(orgId);
+    const cur = await getOrCreateSettings(orgId);
+    // A freshly linked number starts answering straight away (it can be switched off on the Connect page)
+    const freshLink = status === 'connected' && !!extra.number && cur.connectedNumber !== extra.number;
     await prisma.waBotSettings.update({
         where: { organisationId: orgId },
         data: {
+            ...(freshLink ? { enabled: true } : {}),
             status,
             ...(extra.number !== undefined ? { connectedNumber: extra.number } : {}),
             ...(extra.error !== undefined ? { lastError: extra.error } : {}),
