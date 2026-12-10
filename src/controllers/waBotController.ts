@@ -43,7 +43,7 @@ export const internalStatus = async (req: Request, res: Response) => {
 /** Sessions the bot service should (re)connect on boot: orgs that linked a number and did not log out. */
 export const internalSessions = async (_req: Request, res: Response) => {
     try {
-        const rows = await prisma.waBotSettings.findMany({ where: { riskAcknowledgedAt: { not: null }, status: { in: ['connected', 'connecting', 'qr'] } }, select: { organisationId: true } });
+        const rows = await prisma.waBotSettings.findMany({ where: { status: { in: ['connected', 'connecting', 'qr'] } }, select: { organisationId: true } });
         res.json({ orgIds: rows.map((r) => r.organisationId) });
     } catch (e) { fail(res, e); }
 };
@@ -54,7 +54,7 @@ const publicSettings = (s: any) => ({
     enabled: s.enabled, status: s.status, connectedNumber: s.connectedNumber, businessName: s.businessName || '',
     systemPrompt: s.systemPrompt || '', defaultPrompt: DEFAULT_PROMPT, dailyChatCap: s.dailyChatCap, minDelaySec: s.minDelaySec,
     maxDelaySec: s.maxDelaySec, historyLimit: s.historyLimit, maxReplyTokens: s.maxReplyTokens, pauseHoursOnHuman: s.pauseHoursOnHuman,
-    notifyUserId: s.notifyUserId, notifyPhone: s.notifyPhone || '', riskAcknowledgedAt: s.riskAcknowledgedAt, lastError: s.lastError, lastConnectedAt: s.lastConnectedAt,
+    notifyUserId: s.notifyUserId, notifyPhone: s.notifyPhone || '', lastError: s.lastError, lastConnectedAt: s.lastConnectedAt,
 });
 
 export const getSettings = async (req: Request, res: Response) => {
@@ -84,7 +84,6 @@ export const updateSettings = async (req: Request, res: Response) => {
         if (typeof b.notifyPhone === 'string') data.notifyPhone = b.notifyPhone.replace(/\D/g, '') || null;
         if ((data.minDelaySec ?? cur.minDelaySec) > (data.maxDelaySec ?? cur.maxDelaySec)) data.maxDelaySec = data.minDelaySec ?? cur.minDelaySec;
         if (typeof b.enabled === 'boolean') {
-            if (b.enabled && !cur.riskAcknowledgedAt) return res.status(400).json({ message: 'Please accept the risk notice first' });
             data.enabled = b.enabled;
         }
         const s = await prisma.waBotSettings.update({ where: { organisationId: orgId }, data });
@@ -92,20 +91,10 @@ export const updateSettings = async (req: Request, res: Response) => {
     } catch (e) { fail(res, e); }
 };
 
-export const acknowledgeRisk = async (req: Request, res: Response) => {
-    try {
-        const orgId = orgOf(req);
-        await getOrCreateSettings(orgId);
-        const s = await prisma.waBotSettings.update({ where: { organisationId: orgId }, data: { riskAcknowledgedAt: new Date(), riskAcknowledgedBy: (req as any).user?.id || null } });
-        res.json(publicSettings(s));
-    } catch (e) { fail(res, e); }
-};
-
 export const connect = async (req: Request, res: Response) => {
     try {
         const orgId = orgOf(req);
-        const s = await getOrCreateSettings(orgId);
-        if (!s.riskAcknowledgedAt) return res.status(400).json({ message: 'Please accept the risk notice first' });
+        await getOrCreateSettings(orgId);
         const phone = String(req.body?.phone || '').replace(/\D/g, '');
         const r = await botCall('post', `/sessions/${orgId}/start`, { pairingPhone: phone || undefined });
         if (!r.ok) return res.status(502).json({ message: r.error });
