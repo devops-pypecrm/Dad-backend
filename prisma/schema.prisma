@@ -114,6 +114,7 @@ model Organisation {
   whatsAppPersonalTemplates WhatsAppPersonalTemplate[]
   shufflerConfig          Json?
   convertedFromEnquiry    Enquiry?
+  waBotSettings WaBotSettings?
 }
 
 model User {
@@ -2971,4 +2972,70 @@ model CallTranscript {
   @@index([organisationId, createdAt])
   @@index([leadId])
   @@index([organisationId, status])
+}
+
+// ─── WhatsApp auto-reply bot (unofficial, runs as the separate Dad-wa-bot service) ───
+model WaBotSettings {
+  id                 String   @id @default(uuid())
+  organisationId     String   @unique
+  enabled            Boolean  @default(false)
+  riskAcknowledgedAt DateTime?
+  riskAcknowledgedBy String?
+  connectedNumber    String?
+  status             String   @default("disconnected") // disconnected | connecting | qr | connected | logged_out | banned_suspected
+  businessName       String?
+  systemPrompt       String?  @db.Text
+  dailyChatCap       Int      @default(50)
+  minDelaySec        Int      @default(5)
+  maxDelaySec        Int      @default(20)
+  historyLimit       Int      @default(15)
+  maxReplyTokens     Int      @default(300)
+  pauseHoursOnHuman  Int      @default(12)
+  notifyUserId       String? // CRM user alerted when a serious lead is found
+  notifyPhone        String? // optional WhatsApp number to ping (digits only)
+  lastError          String?
+  lastConnectedAt    DateTime?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+}
+
+model WaBotChat {
+  id             String    @id @default(uuid())
+  organisationId String
+  phone          String // digits only
+  name           String?
+  leadId         String?
+  paused         Boolean   @default(false)
+  pausedUntil    DateTime?
+  pauseReason    String?
+  collected      Json? // name, business, need, budget gathered by the AI
+  isSerious      Boolean   @default(false)
+  lastInboundAt  DateTime?
+  lastBotReplyAt DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  messages WaBotMessage[]
+
+  @@unique([organisationId, phone])
+  @@index([organisationId, updatedAt])
+}
+
+model WaBotMessage {
+  id             String   @id @default(uuid())
+  chatId         String
+  organisationId String
+  direction      String // in | out
+  text           String   @db.Text
+  waMessageId    String?
+  byBot          Boolean  @default(false)
+  createdAt      DateTime @default(now())
+
+  chat WaBotChat @relation(fields: [chatId], references: [id], onDelete: Cascade)
+
+  @@unique([chatId, waMessageId])
+  @@index([chatId, createdAt])
+  @@index([organisationId, createdAt])
 }
