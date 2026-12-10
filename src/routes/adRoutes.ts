@@ -12,7 +12,8 @@ import {
     getAccountInsights,
     createFullAd,
     uploadAdImage,
-    sendConversionEvent
+    sendConversionEvent,
+    getLeadForms
 } from '../controllers/adController';
 import { metaLimiter } from '../middleware/rateLimiter';
 
@@ -21,6 +22,7 @@ const router = express.Router();
 // Meta Ads API endpoints with rate limiting
 router.get('/meta/campaigns', protect, metaLimiter, getCampaigns as any);
 router.get('/meta/lead-campaigns', protect, metaLimiter, getActiveLeadCampaigns as any);
+router.get('/meta/lead-forms', protect, metaLimiter, getLeadForms as any);
 router.get('/meta/adsets', protect, metaLimiter, getAdSets as any);
 router.get('/meta/ads', protect, metaLimiter, getAds as any);
 router.get('/meta/insights', protect, metaLimiter, getInsights as any);

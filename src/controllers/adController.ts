@@ -136,6 +136,94 @@ export const getActiveLeadCampaigns = async (req: AuthRequest, res: Response) =>
     }
 };
 
+// Lead forms (Instant Forms) that bring leads in. A form can run under no campaign the Ads Manager
+// knows about, so its leads carry the form's name as their "campaign" and nobody can build a rule for
+// them. This lists every form (live from the connected Pages, plus any form that has produced leads)
+// with its lead count and the assignment rule that covers it, so rules can target a form directly.
+export const getLeadForms = async (req: AuthRequest, res: Response) => {
+    try {
+        const orgId = req.user?.organisationId;
+        if (!orgId) return res.status(400).json({ message: 'No organisation found' });
+
+        type FormRow = { id: string; name: string; status: string | null; pageName: string | null; leadCount: number; lastLeadAt: string | null; names: Map<string, number> };
+        const forms = new Map<string, FormRow>();
+        const row = (id: string): FormRow => {
+            let r = forms.get(id);
+            if (!r) { r = { id, name: '', status: null, pageName: null, leadCount: 0, lastLeadAt: null, names: new Map() }; forms.set(id, r); }
+            return r;
+        };
+
+        // 1. Forms that actually produced leads (from our own data)
+        const leads = await prisma.lead.findMany({
+            where: { organisationId: orgId, isDeleted: false, source: 'meta_leadgen' as any },
+            select: { sourceDetails: true, createdAt: true },
+            orderBy: { createdAt: 'desc' },
+            take: 20000,
+        });
+        for (const l of leads) {
+            const d = l.sourceDetails as any;
+            const id = d?.metaFormId ? String(d.metaFormId) : '';
+            if (!id) continue;
+            const r = row(id);
+            r.leadCount++;
+            if (!r.lastLeadAt) r.lastLeadAt = l.createdAt.toISOString();
+            const n = typeof d.campaignName === 'string' ? d.campaignName.trim() : '';
+            if (n) r.names.set(n, (r.names.get(n) || 0) + 1);
+        }
+
+        // 2. Live form list from each connected Page (gives real names, and forms with no leads yet)
+        const org = await prisma.organisation.findUnique({ where: { id: orgId }, select: { integrations: true } });
+        const integ = (org?.integrations as any) || {};
+        const accounts: any[] = [...(integ.metaAccounts || [])];
+        if (integ.meta?.connected && !accounts.some((a) => a.pageId === integ.meta.pageId)) accounts.push(integ.meta);
+        const axios = (await import('axios')).default;
+        await Promise.all(accounts.filter((a) => a?.accessToken && a?.pageId).map(async (a) => {
+            try {
+                const r = await axios.get(`https://graph.facebook.com/v18.0/${a.pageId}/leadgen_forms`, {
+                    params: { access_token: decrypt(a.accessToken), fields: 'id,name,status', limit: 100 }, timeout: 15000,
+                });
+                for (const f of r.data?.data || []) {
+                    const x = row(String(f.id));
+                    x.name = f.name || x.name; x.status = f.status || null; x.pageName = a.pageName || null;
+                }
+            } catch (e: any) { console.warn('[getLeadForms] page', a.pageId, e?.response?.data?.error?.message || e.message); }
+        }));
+
+        // 3. Which active rule already covers each form
+        const rules = await prisma.assignmentRule.findMany({ where: { organisationId: orgId, isDeleted: false, isActive: true }, select: { id: true, name: true, criteria: true } });
+        const norm = (v: unknown) => String(v ?? '').trim().toLowerCase();
+        const covers = (ru: { criteria: any }, f: FormRow, name?: string) => Array.isArray(ru.criteria) && (ru.criteria as any[]).some((c) =>
+            (c?.field === 'sourceDetails.metaFormId' && norm(c.value) === norm(f.id)) ||
+            (name !== undefined && c?.field === 'sourceDetails.campaignName' && c.operator === 'equals' && norm(c.value) === norm(name)));
+
+        const out = Array.from(forms.values()).map((f) => {
+            const topName = Array.from(f.names.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+            const name = f.name || topName || `Form ${f.id}`;
+            const formRule = rules.find((ru) => covers(ru, f));
+            // Leads of this form are named after a campaign/ad, or after the form itself when Meta gives no campaign.
+            // A name with no rule of its own is what falls through to the admin.
+            let uncoveredLeads = 0;
+            const uncoveredNames: string[] = [];
+            if (!formRule) {
+                for (const [n, cnt] of f.names) {
+                    if (!rules.some((ru) => covers(ru, f, n))) { uncoveredLeads += cnt; uncoveredNames.push(n); }
+                }
+            }
+            return {
+                id: f.id, name, status: f.status, pageName: f.pageName, leadCount: f.leadCount, lastLeadAt: f.lastLeadAt,
+                leadCampaignNames: Array.from(f.names.keys()),
+                rule: formRule ? { id: formRule.id, name: formRule.name } : null,
+                uncoveredLeads, uncoveredNames,
+            };
+        }).sort((a, b) => (b.lastLeadAt || '').localeCompare(a.lastLeadAt || '') || b.leadCount - a.leadCount);
+
+        res.json(out);
+    } catch (error: any) {
+        console.error('Error in getLeadForms:', error);
+        res.status(500).json({ message: error.message || 'Unable to fetch lead forms' });
+    }
+};
+
 export const getAdSets = async (req: AuthRequest, res: Response) => {
     try {
         const config = await getMetaConfig(req);
