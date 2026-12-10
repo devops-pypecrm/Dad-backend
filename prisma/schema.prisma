@@ -1485,6 +1485,9 @@ model CallSettings {
   autoFollowupReminder Boolean      @default(true)
   followupDelayMinutes Int          @default(30)
   syncNonCrmContacts   Boolean      @default(true)
+  // AI call intelligence: transcribe recordings, summarise, suggest follow-ups
+  aiTranscriptionEnabled Boolean    @default(false)
+  aiAutoFollowUp         Boolean    @default(true)
   organisationId       String       @unique
   createdAt            DateTime     @default(now())
   updatedAt            DateTime     @updatedAt
@@ -2945,4 +2948,27 @@ model SchedulingBooking {
   @@index([hostId, startTime])
   @@index([organisationId, startTime])
   @@index([status, reminderSent, startTime])
+}
+
+// AI transcript + summary of one recorded call (one row per call interaction)
+model CallTranscript {
+  id             String   @id @default(uuid())
+  interactionId  String   @unique
+  leadId         String?
+  organisationId String
+  status         String   @default("pending") // pending | processing | done | failed | skipped
+  transcript     String?  @db.Text
+  summary        String?  @db.Text
+  insights       Json? // { needs[], objections[], promises[], nextSteps[], sentiment, topics[] }
+  language       String?
+  provider       String?
+  error          String?
+  attempts       Int      @default(0)
+  followUpId     String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([organisationId, createdAt])
+  @@index([leadId])
+  @@index([organisationId, status])
 }

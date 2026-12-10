@@ -109,6 +109,13 @@ export const getTimeline = async (req: Request, res: Response) => {
             return true;
         });
 
+        // AI call transcripts (only exist for orgs that switched call intelligence on)
+        const callIds = interactions.filter(i => i.type === 'call').map(i => i.id);
+        const transcripts = callIds.length
+            ? await prisma.callTranscript.findMany({ where: { interactionId: { in: callIds } } })
+            : [];
+        const transcriptByCall = new Map(transcripts.map(t => [t.interactionId, t]));
+
         // Normalize data for UI
         const timeline = [
             ...interactions.map(i => ({
@@ -123,7 +130,11 @@ export const getTimeline = async (req: Request, res: Response) => {
                     direction: i.direction,
                     duration: i.duration,
                     recordingDuration: i.recordingDuration,
-                    recordingUrl: i.recordingUrl
+                    recordingUrl: i.recordingUrl,
+                    ai: (() => {
+                        const t = transcriptByCall.get(i.id);
+                        return t ? { status: t.status, summary: t.summary, transcript: t.transcript, insights: t.insights, error: t.error, language: t.language, followUpId: t.followUpId } : null;
+                    })()
                 }
             })),
             ...tasks.map(t => ({

@@ -199,6 +199,9 @@ export const uploadCallRecording = async (req: Request, res: Response) => {
             }
         }
 
+        // AI transcript + summary in the background (only runs if the org switched it on)
+        void import('../services/callIntelligence/service').then(m => m.enqueueInteraction(interaction.id)).catch(() => {});
+
         res.json({
             message: 'Recording uploaded successfully (DB Storage)',
             interactionId: interaction.id,

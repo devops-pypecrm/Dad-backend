@@ -49,12 +49,17 @@ export const DuplicateLeadService = {
             const cleanPhone = phone.toString().replace(/\D/g, '');
 
             // Build OR conditions for duplicate check
-            const conditions: any[] = [
-                { phone: cleanPhone },
-                { secondaryPhone: cleanPhone },
-                { phone: `+${cleanPhone}` },
-                { secondaryPhone: `+${cleanPhone}` }
-            ];
+            // A submission with NO phone (e.g. a Meta form asking only name + email) must
+            // never match on phone: '' equals the empty secondaryPhone stored on most
+            // leads and would swallow the new person into a random existing lead.
+            const conditions: any[] = cleanPhone
+                ? [
+                    { phone: cleanPhone },
+                    { secondaryPhone: cleanPhone },
+                    { phone: `+${cleanPhone}` },
+                    { secondaryPhone: `+${cleanPhone}` }
+                ]
+                : [];
 
             // If we have at least 10 digits, we extract the last 10 digits as the core number
             // This is extremely effective for matching variations like +918086351383 vs 8086351383
@@ -102,6 +107,11 @@ export const DuplicateLeadService = {
 
             if (email) {
                 conditions.push({ email, organisationId });
+            }
+
+            // Nothing to match on (no phone, no email) - cannot be a duplicate.
+            if (conditions.length === 0) {
+                return { isDuplicate: false };
             }
 
             const where: any = {
