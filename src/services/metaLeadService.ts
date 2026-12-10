@@ -226,6 +226,33 @@ export const MetaLeadService = {
     /**
      * Internal helper to save and distribute a lead
      */
+    /** Fills campaign_id / campaign_name (and ad/adset names) on a lead payload from its ad, when Meta left them out. */
+    async fillCampaignFromAd(integrations: any, pageId: string, metaLeadData: any, adIdHint?: string) {
+        try {
+            if (metaLeadData.campaign_name && metaLeadData.campaign_id) return;
+            const adId = String(metaLeadData.ad_id || adIdHint || '');
+            if (!adId) return;
+            const accounts = [...(integrations?.metaAccounts || [])];
+            if (integrations?.meta) accounts.push(integrations.meta);
+            const account = accounts.find((a: any) => a?.pageId === pageId && a?.accessToken);
+            if (!account) return;
+            const r = await axios.get(`https://graph.facebook.com/v18.0/${adId}`, {
+                params: { access_token: decrypt(account.accessToken), fields: 'name,campaign{id,name},adset{id,name}' },
+                timeout: 15000,
+            });
+            const ad = r.data || {};
+            if (ad.campaign?.name) {
+                metaLeadData.campaign_id = metaLeadData.campaign_id || ad.campaign.id;
+                metaLeadData.campaign_name = ad.campaign.name;
+            }
+            if (ad.name && !metaLeadData.ad_name) metaLeadData.ad_name = ad.name;
+            if (!metaLeadData.ad_id) metaLeadData.ad_id = adId;
+            if (ad.adset?.name && !metaLeadData.adset_name) { metaLeadData.adset_name = ad.adset.name; metaLeadData.adset_id = metaLeadData.adset_id || ad.adset.id; }
+        } catch (e: any) {
+            console.warn('[MetaLeadService] Could not resolve campaign from ad:', e?.response?.data?.error?.message || e.message);
+        }
+    },
+
     async saveAndDistributeLead(orgId: string, pageId: string, metaLeadData: any, formId?: string, adId?: string) {
         try {
             const leadgenId = metaLeadData.id;
@@ -256,6 +283,11 @@ export const MetaLeadService = {
                 select: { integrations: true }
             });
             const orgIntegrations = (orgForFilter?.integrations as any) || {};
+
+            // Meta often delivers a lead before it has attached campaign details (the webhook then only has the
+            // ad id). Without them the lead is named after its form, so no campaign assignment rule can match and
+            // it falls through to the admin. Look the campaign up from the ad instead.
+            await this.fillCampaignFromAd(orgIntegrations, pageId, metaLeadData, adId);
 
             // 1b. Per-campaign sync filter — an org can opt specific campaigns OUT of lead
             // sync (Ads Manager checkbox) even while the ad account/page stays connected.

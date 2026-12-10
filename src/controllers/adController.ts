@@ -224,6 +224,49 @@ export const getLeadForms = async (req: AuthRequest, res: Response) => {
     }
 };
 
+// Who actually received the leads of each campaign / lead form: lead counts per assigned user.
+// Leads that carry a Meta campaign id are grouped by it; older ones that only carry a name are grouped by name.
+export const getCampaignAssignees = async (req: AuthRequest, res: Response) => {
+    try {
+        const orgId = req.user?.organisationId;
+        if (!orgId) return res.status(400).json({ message: 'No organisation found' });
+
+        const rows = await prisma.$queryRaw<{ cid: string | null; cname: string | null; fid: string | null; uid: string | null; n: bigint }[]>`
+            SELECT "sourceDetails"->>'campaignId' AS cid, "sourceDetails"->>'campaignName' AS cname,
+                   "sourceDetails"->>'metaFormId' AS fid, "assignedToId" AS uid, COUNT(*) AS n
+            FROM "Lead"
+            WHERE "organisationId" = ${orgId} AND "isDeleted" = false AND "source"::text = 'meta_leadgen'
+            GROUP BY 1, 2, 3, 4`;
+
+        const userIds = Array.from(new Set(rows.map((r) => r.uid).filter(Boolean))) as string[];
+        const users = await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, firstName: true, lastName: true } });
+        const nameOf = new Map(users.map((u) => [u.id, [u.firstName, u.lastName].filter(Boolean).join(' ') || 'User']));
+
+        type Bucket = Map<string, { userId: string | null; name: string; count: number }>;
+        const byCampaign: Record<string, Bucket> = {};
+        const byName: Record<string, Bucket> = {};
+        const byForm: Record<string, Bucket> = {};
+        const add = (map: Record<string, Bucket>, key: string | null, uid: string | null, n: number) => {
+            if (!key) return;
+            const b = (map[key] ||= new Map());
+            const k = uid || 'none';
+            const cur = b.get(k) || { userId: uid, name: uid ? nameOf.get(uid) || 'User' : 'Unassigned', count: 0 };
+            cur.count += n;
+            b.set(k, cur);
+        };
+        for (const r of rows) {
+            const n = Number(r.n);
+            if (r.cid) add(byCampaign, r.cid, r.uid, n); else add(byName, r.cname, r.uid, n);
+            add(byForm, r.fid, r.uid, n);
+        }
+        const flat = (m: Record<string, Bucket>) => Object.fromEntries(Object.entries(m).map(([k, b]) => [k, Array.from(b.values()).sort((a, c) => c.count - a.count)]));
+        res.json({ byCampaign: flat(byCampaign), byName: flat(byName), byForm: flat(byForm) });
+    } catch (error: any) {
+        console.error('Error in getCampaignAssignees:', error);
+        res.status(500).json({ message: error.message || 'Unable to fetch campaign assignees' });
+    }
+};
+
 export const getAdSets = async (req: AuthRequest, res: Response) => {
     try {
         const config = await getMetaConfig(req);
