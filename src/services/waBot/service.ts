@@ -4,6 +4,7 @@ import { complete, Msg } from '../aiInsights/llm';
 import { DuplicateLeadService } from '../duplicateLeadService';
 import { NotificationService } from '../notificationService';
 import { buildSystemPrompt, sanitizePersona } from './persona';
+import { isOrgSuspended } from '../orgSuspension';
 
 /**
  * Brain of the WhatsApp auto-reply bot. The separate Dad-wa-bot service only carries
@@ -143,6 +144,7 @@ export async function handleInbound(orgId: string, input: { phone: string; name?
     const phone = digits(input.phone);
     const text = String(input.text || '').trim().slice(0, MAX_INBOUND_CHARS);
     if (!phone || !text) return { action: 'ignore', reason: 'empty' };
+    if (await isOrgSuspended(orgId)) return { action: 'ignore', reason: 'org_suspended' };
 
     const s = await getOrCreateSettings(orgId);
     const ownerKey = userId || 'org';

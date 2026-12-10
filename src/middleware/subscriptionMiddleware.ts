@@ -17,12 +17,8 @@ export const checkPlanLimits = (resource: 'leads' | 'contacts' | 'users' | 'stor
 
             if (!org) return next();
 
-            const subscription = org.subscription as any;
-            if (!subscription) return next();
-
-            if (subscription.status && subscription.status !== 'active' && subscription.status !== 'trial') {
-                return res.status(403).json({ message: 'Subscription/Account is not active.' });
-            }
+            // Nothing blocks an organisation automatically (expired licence, failed payment...).
+            // Only a super admin can suspend one, and that is enforced in authMiddleware.
 
             // NOTE: Quantity limits (users, contacts, etc.) have been permanently removed here by request.
             next();

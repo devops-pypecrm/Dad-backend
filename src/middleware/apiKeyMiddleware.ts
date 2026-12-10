@@ -2,6 +2,7 @@
 import { Request, Response, NextFunction } from 'express';
 import prisma from '../config/prisma';
 import crypto from 'crypto';
+import { SUSPENDED_CODE, SUSPENDED_MESSAGE } from '../services/orgSuspension';
 
 export const verifyApiKey = async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -36,6 +37,10 @@ export const verifyApiKey = async (req: Request, res: Response, next: NextFuncti
         if (!keyRecord) {
             console.log(`[verifyApiKey] AUTH REJECTED: Invalid or inactive Key. Hash prefix: ${keyHash.substring(0, 10)}...`);
             return res.status(401).json({ message: 'Invalid API Key' });
+        }
+
+        if ((keyRecord.organisation as any)?.status === 'suspended') {
+            return res.status(403).json({ code: SUSPENDED_CODE, message: SUSPENDED_MESSAGE });
         }
 
         console.log(`[verifyApiKey] AUTH SUCCESS: Org="${keyRecord.organisation.name}" (${keyRecord.organisationId})`);

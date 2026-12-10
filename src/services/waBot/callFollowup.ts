@@ -1,5 +1,6 @@
 import prisma from '../../config/prisma';
 import { botCall, sessionKey } from './service';
+import { isOrgSuspended } from '../orgSuspension';
 
 /**
  * First-call WhatsApp follow-up.
@@ -94,6 +95,8 @@ export async function maybeFollowUpFirstCall(input: {
 }): Promise<{ sent: boolean; reason?: string }> {
     try {
         if (Date.now() - input.callDate.getTime() > FRESH_CALL_MS) return { sent: false, reason: 'old_call' };
+
+        if (await isOrgSuspended(input.organisationId)) return { sent: false, reason: 'org_suspended' };
 
         const settings = await prisma.waBotSettings.findUnique({ where: { organisationId: input.organisationId }, select: { callFollowup: true, businessName: true } });
         const cfg = sanitizeFollowup(settings?.callFollowup);

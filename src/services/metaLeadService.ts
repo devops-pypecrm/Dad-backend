@@ -5,6 +5,7 @@ import { DistributionService } from './distributionService';
 import { NotificationService } from './notificationService';
 import { LeadSource, Prisma } from '../generated/client';
 import { decrypt } from '../utils/encryption';
+import { isOrgSuspended } from './orgSuspension';
 import { MetaLeadGuard } from './metaLeadGuard';
 
 interface QueuedLead {
@@ -255,6 +256,11 @@ export const MetaLeadService = {
 
     async saveAndDistributeLead(orgId: string, pageId: string, metaLeadData: any, formId?: string, adId?: string) {
         try {
+            // Suspended organisation: no new leads (skipped quietly, not retried)
+            if (await isOrgSuspended(orgId)) {
+                console.log(`[MetaLeadService] Org ${orgId} is suspended — lead ${metaLeadData?.id || ''} not created.`);
+                return;
+            }
             const leadgenId = metaLeadData.id;
 
             // Validate lead data structure before processing

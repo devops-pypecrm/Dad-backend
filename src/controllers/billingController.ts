@@ -122,8 +122,8 @@ export const setOrgSuspended = async (req: Request, res: Response) => {
     if (!guard(req, res)) return;
     try {
         const suspend = !!req.body?.suspend;
-        const org = await prisma.organisation.update({ where: { id: req.params.id }, data: { status: suspend ? 'suspended' : 'active' }, select: { id: true, name: true, status: true } });
-        try { const { logAudit } = await import('../utils/auditLogger'); await logAudit({ organisationId: org.id, actorId: (req as any).user.id, action: suspend ? 'SUSPEND_ORGANISATION' : 'ACTIVATE_ORGANISATION', entity: 'Organisation', entityId: org.id }); } catch { /* audit is best-effort */ }
+        const { setOrgSuspension } = await import('../services/orgSuspension');
+        const org = await setOrgSuspension(req.params.id, suspend, (req as any).user.id);
         res.json(org);
     } catch (e) { fail(res, e); }
 };

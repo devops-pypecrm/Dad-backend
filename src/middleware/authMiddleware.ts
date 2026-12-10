@@ -6,6 +6,7 @@ import crypto from 'crypto';
 import { getOrgId } from '../utils/hierarchyUtils';
 import { isSuperAdmin as checkSuperAdmin, normalizeRole, isManager } from '../utils/roleUtils';
 import { touchSessionLastActive } from '../services/sessionService';
+import { SUSPENDED_CODE, SUSPENDED_MESSAGE, isAllowedWhileSuspended } from '../services/orgSuspension';
 
 export interface AuthRequest extends Request {
     user?: any; // Ideally this should be the Prisma User type, using any for quick migration
@@ -100,6 +101,12 @@ export const protect = async (req: AuthRequest, res: Response, next: NextFunctio
             };
 
             setRequestCurrency((user as any).organisation?.currency); // money is shown/entered in the org's currency
+
+            // Suspended organisation: read-only. Sign-in/out and every GET still work.
+            if ((user as any).organisation?.status === 'suspended' && !req.user.isSuperAdmin && !isAllowedWhileSuspended(req.method, req.originalUrl || req.url)) {
+                res.status(403).json({ code: SUSPENDED_CODE, message: SUSPENDED_MESSAGE });
+                return;
+            }
             return next();
         } catch (error: any) {
             // Real token verification failures get 401 (forces logout)
@@ -152,6 +159,10 @@ export const protect = async (req: AuthRequest, res: Response, next: NextFunctio
                         isBranchManager: !!branchManaged
                     };
                     setRequestCurrency((user as any).organisation?.currency);
+                    if ((user as any).organisation?.status === 'suspended' && !(req.user as any).isSuperAdmin && !isAllowedWhileSuspended(req.method, req.originalUrl || req.url)) {
+                        res.status(403).json({ code: SUSPENDED_CODE, message: SUSPENDED_MESSAGE });
+                        return;
+                    }
                     return next();
                 }
             }

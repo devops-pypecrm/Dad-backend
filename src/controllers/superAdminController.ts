@@ -313,46 +313,23 @@ export const updateOrganisationAdmin = async (req: Request, res: Response) => {
     }
 };
 
-// Suspend organisation
-export const suspendOrganisation = async (req: Request, res: Response) => {
+// Suspend / reactivate an organisation — manual, super admin only. Nothing in the system does this automatically.
+// A suspended organisation can still log in but is read-only and receives no new leads (see services/orgSuspension.ts).
+// Licences and subscription are left untouched so reactivating restores everything exactly as it was.
+const changeSuspension = (suspend: boolean) => async (req: Request, res: Response) => {
     try {
         if (!(req as any).user.isSuperAdmin) {
             return res.status(403).json({ message: 'Access denied' });
         }
-
-        const organisation = await prisma.organisation.update({
-            where: { id: req.params.id },
-            data: {
-                status: 'suspended',
-                subscription: { status: 'cancelled' }
-            }
-        });
-
-        // Cancel all licenses
-        await prisma.license.updateMany({
-            where: { organisationId: organisation.id },
-            data: { status: 'cancelled', cancelledAt: new Date() }
-        });
-
-        // Audit Log
-        try {
-            const { logAudit } = await import('../utils/auditLogger');
-            await logAudit({
-                organisationId: organisation.id,
-                actorId: (req as any).user.id,
-                action: 'SUSPEND_ORGANISATION',
-                entity: 'Organisation',
-                entityId: organisation.id
-            });
-        } catch (e) {
-            console.error('Audit Log Error:', e);
-        }
-
-        res.json({ message: 'Organisation suspended', organisation });
+        const { setOrgSuspension } = await import('../services/orgSuspension');
+        const organisation = await setOrgSuspension(req.params.id, suspend, (req as any).user.id);
+        res.json({ message: suspend ? 'Organisation suspended' : 'Organisation reactivated', organisation });
     } catch (error) {
         res.status(500).json({ message: (error as Error).message });
     }
 };
+export const suspendOrganisation = changeSuspension(true);
+export const reactivateOrganisation = changeSuspension(false);
 
 // Get organisation stats (Super Admin)
 export const getOrganisationStats = async (req: Request, res: Response) => {

@@ -9,10 +9,44 @@ const globalForPrisma = global as unknown as {
     cronPrisma: PrismaClient;
 };
 
+
+/**
+ * A suspended organisation must not receive new leads from ANY source (Meta, web forms, API, WhatsApp,
+ * Instagram, imports...). Every lead insert funnels through here, so this is the one place that cannot be bypassed.
+ * Status is cached for 5s so it costs almost nothing per lead.
+ */
+const suspendedCache = new Map<string, { v: boolean; at: number }>();
+/** Called right after an organisation is suspended / reactivated in this process (other processes catch up within 5s). */
+export function forgetSuspensionCache(orgId: string) { suspendedCache.delete(orgId); }
+function registerSuspensionGuard(client: PrismaClient) {
+    const orgIdOf = (d: any): string | undefined => d?.organisationId || d?.organisation?.connect?.id;
+    (client as any).$use(async (params: any, next: (p: any) => Promise<any>) => {
+        if (params.model === 'Lead' && ['create', 'createMany', 'upsert'].includes(params.action)) {
+            const data = params.action === 'upsert' ? params.args?.create : params.args?.data;
+            const ids = new Set<string>((Array.isArray(data) ? data : [data]).map(orgIdOf).filter(Boolean) as string[]);
+            for (const id of ids) {
+                let hit = suspendedCache.get(id);
+                if (!hit || Date.now() - hit.at > 5000) {
+                    const org = await (client as any).organisation.findUnique({ where: { id }, select: { status: true } });
+                    hit = { v: org?.status === 'suspended', at: Date.now() };
+                    suspendedCache.set(id, hit);
+                }
+                if (hit.v) {
+                    const err: any = new Error('Organisation is suspended: new leads are stopped.');
+                    err.code = 'ORG_SUSPENDED';
+                    throw err;
+                }
+            }
+        }
+        return next(params);
+    });
+}
+
 // Main API Prisma client — uses connection_limit from DATABASE_URL
 if (!globalForPrisma.prisma) {
     globalForPrisma.prisma = new PrismaClient();
     registerMoneyMiddleware(globalForPrisma.prisma); // money stored in USD, shown in the org's currency
+    registerSuspensionGuard(globalForPrisma.prisma);
     setCurrencyDb(globalForPrisma.prisma);
 }
 
@@ -30,6 +64,7 @@ if (!globalForPrisma.cronPrisma) {
     globalForPrisma.cronPrisma = new PrismaClient({
         datasources: { db: { url: cronUrl } }
     });
+    registerSuspensionGuard(globalForPrisma.cronPrisma);
 }
 
 export const prisma = globalForPrisma.prisma;

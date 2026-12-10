@@ -7,6 +7,7 @@ import {
     getFeatureSettings,
     setFeatureOrganisations,
     suspendOrganisation,
+    reactivateOrganisation,
     getOrganisationStats,
     resetUserPassword,
     getHelperActivityLogs,
@@ -102,6 +103,7 @@ router.delete('/organisations/:id', protect, deleteOrganisation); // Soft delete
 router.delete('/organisations/:id/permanent', protect, permanentlyDeleteOrganisation); // Permanent delete (super admin only)
 router.post('/organisations/:id/restore', protect, restoreOrganisation); // Restore deleted org
 router.post('/organisations/:id/suspend', protect, suspendOrganisation);
+router.post('/organisations/:id/reactivate', protect, reactivateOrganisation);
 
 // Billing (platform invoices to client organisations)
 router.get('/billing/overview', protect, billingOverview);

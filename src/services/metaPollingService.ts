@@ -43,7 +43,7 @@ export const MetaPollingService = {
             const organisations = await prisma.organisation.findMany({
                 where: {
                     isDeleted: false,
-                    status: { in: ['active', 'suspended'] }
+                    status: 'active'
                 },
                 select: {
                     id: true,
@@ -279,7 +279,7 @@ export const MetaPollingService = {
         logger.info('[MetaPolling] Starting daily Meta Marketing API ping...', 'MetaPolling');
         try {
             const organisations = await prisma.organisation.findMany({
-                where: { isDeleted: false, status: { in: ['active', 'suspended'] } },
+                where: { isDeleted: false, status: 'active' },
                 select: { id: true, name: true, integrations: true }
             });
 
