@@ -2994,6 +2994,7 @@ model WaBotSettings {
   notifyUserId       String? // CRM user alerted when a serious lead is found
   notifyPhone        String? // optional WhatsApp number to ping (digits only)
   persona            Json? // character, knowledge and conversation flow (see waBot/persona.ts)
+  callFollowup       Json? // first-call WhatsApp follow-up config (see waBot/callFollowup.ts)
   lastError          String?
   lastConnectedAt    DateTime?
   createdAt          DateTime @default(now())
@@ -3002,9 +3003,27 @@ model WaBotSettings {
   organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
 }
 
+/// One WhatsApp number per sales user (their own phone), used for first-call follow-ups and the chat bot.
+model WaUserSession {
+  id              String    @id @default(uuid())
+  organisationId  String
+  userId          String    @unique
+  enabled         Boolean   @default(true) // follow-ups and auto replies from this user's number
+  status          String    @default("disconnected") // disconnected | connecting | qr | connected | logged_out | banned_suspected
+  connectedNumber String?
+  lastError       String?
+  lastConnectedAt DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([organisationId])
+}
+
 model WaBotChat {
   id             String    @id @default(uuid())
   organisationId String
+  ownerKey       String    @default("org") // "org" = the shared organisation number, otherwise the CRM user id who owns the WhatsApp link
+  source         String? // "call" when the chat began from a first-call follow-up
   phone          String // digits only
   name           String?
   leadId         String?
@@ -3020,7 +3039,7 @@ model WaBotChat {
 
   messages WaBotMessage[]
 
-  @@unique([organisationId, phone])
+  @@unique([organisationId, ownerKey, phone])
   @@index([organisationId, updatedAt])
 }
 

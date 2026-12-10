@@ -1,3 +1,4 @@
+import { maybeFollowUpFirstCall, CallKind } from '../services/waBot/callFollowup';
 import { Request, Response } from 'express';
 import prisma from '../config/prisma';
 import fs from 'fs';
@@ -1457,6 +1458,15 @@ export const syncCallLogs = async (req: Request, res: Response) => {
                         callSessionId: callSessionId || undefined
                     }
                 });
+
+                // 6a. First call with this number? Message them from the rep's own WhatsApp (never blocks sync).
+                if (rawType !== '6' && rawType !== 'BLOCKED') {
+                    const followKind: CallKind = status === 'completed' ? 'answered' : (direction === 'outbound' ? 'unanswered' : 'missed');
+                    void maybeFollowUpFirstCall({
+                        userId: user.id, organisationId: user.organisationId, phoneNumber, callDate,
+                        kind: followKind, leadId: targetLeadId, leadName: entity?.firstName || null,
+                    });
+                }
 
                 // 6b. Update Lead/Contact stats for new interaction
                 if (targetLeadId) {
