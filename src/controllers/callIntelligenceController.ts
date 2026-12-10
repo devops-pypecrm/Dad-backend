@@ -1,7 +1,6 @@
 import { Request, Response } from 'express';
 import prisma from '../config/prisma';
 import { getOrgId, getLeadVisibilityFilter } from '../utils/hierarchyUtils';
-import { enqueueInteraction } from '../services/callIntelligence/service';
 
 const orgOf = (req: Request) => getOrgId((req as any).user) as string;
 
@@ -61,8 +60,6 @@ export const getForInteraction = async (req: Request, res: Response) => {
 export const processCall = async (req: Request, res: Response) => {
     try {
         const orgId = orgOf(req);
-        const s = await prisma.callSettings.findUnique({ where: { organisationId: orgId }, select: { aiTranscriptionEnabled: true } });
-        if (!s?.aiTranscriptionEnabled) return res.status(403).json({ message: 'AI call transcription is switched off. Turn it on in Settings > Call Recording.' });
         const it = await prisma.interaction.findFirst({ where: { id: req.params.id, organisationId: orgId }, select: { id: true, leadId: true, createdById: true, recordingUrl: true, documentId: true } });
         if (!it || !(await canView(req, it))) return res.status(404).json({ message: 'Call not found' });
         if (!it.recordingUrl && !it.documentId) return res.status(400).json({ message: 'This call has no recording' });
@@ -130,4 +127,3 @@ export const search = async (req: Request, res: Response) => {
     } catch (e) { res.status(500).json({ message: (e as Error).message }); }
 };
 
-export { enqueueInteraction };

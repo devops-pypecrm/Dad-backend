@@ -17,12 +17,6 @@ export const initCronJobs = () => {
         catch (error) { console.error('[Cron] Scheduling reminders failed:', error); }
     });
 
-    // AI call transcripts: pick up new recordings (Android/Bonvoice/etc.) for orgs that switched it on
-    cron.schedule('*/5 * * * *', async () => {
-        try { const { sweepPending } = await import('./callIntelligence/service'); await sweepPending(); }
-        catch (e) { console.error('[Cron] call transcript sweep failed', (e as Error).message); }
-    });
-
     // Database Keep-Alive: a lightweight SELECT 1 every 5 minutes to prevent
     // idle connection reaping. Using cronPrisma (3-connection pool) so this
     // never competes with API traffic.

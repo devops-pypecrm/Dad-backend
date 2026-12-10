@@ -4,7 +4,7 @@ import { getOrgAiConfig, completeJson } from '../aiInsights/llm';
 
 /**
  * Call intelligence: recording -> transcript -> AI summary -> suggested follow-up.
- * Switched on per organisation in Call Recording settings (CallSettings.aiTranscriptionEnabled).
+ * Generated on demand (the "Generate AI insights" button under each call log).
  * Everything is scoped by organisationId and never throws into the caller.
  */
 
@@ -134,7 +134,7 @@ async function summarise(orgId: string, transcript: string): Promise<{ summary: 
 
 // ─── Pipeline ────────────────────────────────────────────────────────────────
 
-/** Transcribe + summarise one call. Safe to call repeatedly; never throws. */
+/** Transcribe + summarise one call (on demand, from the Generate button). Never throws. */
 export async function processInteraction(interactionId: string, opts: { force?: boolean; orgId?: string } = {}): Promise<void> {
     try {
         const it = await prisma.interaction.findUnique({
@@ -144,7 +144,6 @@ export async function processInteraction(interactionId: string, opts: { force?: 
         if (!it || it.isDeleted || it.type !== 'call' || !it.organisationId) return;
         if (opts.orgId && it.organisationId !== opts.orgId) return;
         if (!it.recordingUrl && !it.documentId) return;
-        if (!opts.force && !(await isEnabledForOrg(it.organisationId))) return;
 
         const existing = await prisma.callTranscript.findUnique({ where: { interactionId } });
         if (existing && !opts.force && (existing.status === 'done' || existing.status === 'skipped' || existing.status === 'processing')) return;
@@ -226,54 +225,4 @@ async function createSuggestedFollowUp(
     } catch (e) {
         console.warn('[callIntelligence] follow-up create failed', (e as Error).message);
     }
-}
-
-// ─── Queue (one at a time so the API server is never starved) ───────────────
-
-const queue: string[] = [];
-const queued = new Set<string>();
-let running = false;
-
-export function enqueueInteraction(interactionId: string) {
-    if (queued.has(interactionId)) return;
-    queued.add(interactionId);
-    queue.push(interactionId);
-    void drain();
-}
-
-async function drain() {
-    if (running) return;
-    running = true;
-    try {
-        while (queue.length) {
-            const id = queue.shift()!;
-            try { await processInteraction(id); } finally { queued.delete(id); }
-        }
-    } finally { running = false; }
-}
-
-/** Called from cron: picks up recordings from the last 3 days that have no transcript yet. */
-export async function sweepPending(limit = 15) {
-    // a crash/restart mid-processing leaves rows stuck on 'processing' - release them
-    await prisma.callTranscript.updateMany({ where: { status: 'processing', updatedAt: { lt: new Date(Date.now() - 15 * 60000) } }, data: { status: 'failed', error: 'Interrupted - will retry' } });
-    const orgs = await prisma.callSettings.findMany({ where: { aiTranscriptionEnabled: true }, select: { organisationId: true } });
-    if (!orgs.length) return;
-    const since = new Date(Date.now() - 3 * 86400000);
-    const candidates = await prisma.interaction.findMany({
-        where: {
-            organisationId: { in: orgs.map((o) => o.organisationId) },
-            type: 'call', isDeleted: false, date: { gte: since },
-            OR: [{ recordingUrl: { not: null } }, { documentId: { not: null } }],
-        },
-        orderBy: { date: 'desc' },
-        take: 200,
-        select: { id: true },
-    });
-    if (!candidates.length) return;
-    const done = await prisma.callTranscript.findMany({
-        where: { interactionId: { in: candidates.map((c) => c.id) }, OR: [{ status: { in: ['done', 'skipped', 'processing'] } }, { status: 'failed', attempts: { gte: MAX_ATTEMPTS } }] },
-        select: { interactionId: true },
-    });
-    const skip = new Set(done.map((d) => d.interactionId));
-    candidates.filter((c) => !skip.has(c.id)).slice(0, limit).forEach((c) => enqueueInteraction(c.id));
 }
