@@ -60,6 +60,7 @@ export const getPublicBonvoiceConfig = async (organisationId: string) => {
         callerId: config.callerId || '',
         channelId: config.channelId || '1',
         numbers: normaliseNumbers(config.numbers),
+        createLeadsFromCalls: config.createLeadsFromCalls === true,
         webhookUrl: config.webhookKey ? webhookUrlFor(config.webhookKey) : null,
         connectedAt: config.connectedAt || null,
         lastError: config.lastError || null,
@@ -173,4 +174,11 @@ export const findOrgByWebhookKey = async (webhookKey: string) => {
         where: { isDeleted: false, integrations: { path: ['bonvoice', 'webhookKey'], equals: webhookKey } },
         select: { id: true },
     });
+};
+
+export const setBonvoiceOptions = async (organisationId: string, opts: { createLeadsFromCalls?: boolean }) => {
+    const current = await getBonvoiceConfig(organisationId);
+    if (!current) throw new Error('Connect Bonvoice first');
+    await updateBonvoice(organisationId, { createLeadsFromCalls: opts.createLeadsFromCalls === true });
+    return getPublicBonvoiceConfig(organisationId);
 };

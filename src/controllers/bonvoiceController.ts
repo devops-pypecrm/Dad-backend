@@ -10,6 +10,7 @@ import {
     removeBonvoiceConfig,
     saveBonvoiceAgentMapping,
     saveBonvoiceConfig,
+    setBonvoiceOptions,
 } from '../services/bonvoiceService';
 import { clearBonvoiceToken, clickToCall, handleBonvoiceEvent, testBonvoiceConnection } from '../services/bonvoiceProvider';
 
@@ -33,6 +34,11 @@ export const updateConfig = async (req: Request, res: Response) => {
         const test = await testBonvoiceConnection(orgId);
         res.json({ ...(await getPublicBonvoiceConfig(orgId)), test });
     } catch (error) { res.status(400).json({ message: (error as Error).message }); }
+};
+
+export const updateOptions = async (req: Request, res: Response) => {
+    try { res.json(await setBonvoiceOptions(orgIdFor(req), req.body || {})); }
+    catch (error) { res.status(400).json({ message: (error as Error).message }); }
 };
 
 export const disconnect = async (req: Request, res: Response) => {

@@ -2,7 +2,7 @@ import axios from 'axios';
 import crypto from 'crypto';
 import prisma from '../config/prisma';
 import { synchronizeDurations } from '../utils/callUtils';
-import { getBonvoiceCredentials, markBonvoiceStatus, pickCallerNumber } from './bonvoiceService';
+import { getBonvoiceConfig, getBonvoiceCredentials, markBonvoiceStatus, pickCallerNumber } from './bonvoiceService';
 
 /**
  * Bonvoice PBX client — implements the public API documented at
@@ -287,7 +287,7 @@ export async function handleBonvoiceEvent(organisationId: string, rec: BonvoiceL
     const agentSide = last10(inbound ? rec.DestinationNumber : rec.SourceNumber);
     if (customer.length !== 10) return;
 
-    const lead = await prisma.lead.findFirst({
+    let lead = await prisma.lead.findFirst({
         where: { organisationId, isDeleted: false, phone: { endsWith: customer } },
         select: { id: true, branchId: true, assignedToId: true },
         orderBy: { createdAt: 'desc' },
@@ -298,10 +298,22 @@ export async function handleBonvoiceEvent(organisationId: string, rec: BonvoiceL
         const users = await prisma.user.findMany({ where: { organisationId, isDeleted: false }, select: { id: true, phone: true, integrations: true } });
         agentId = users.find((u) => last10((u.integrations as any)?.bonvoice?.agentNumber) === agentSide || last10(u.phone) === agentSide)?.id || null;
     }
-    agentId = agentId || lead?.assignedToId || null;
 
     const secs = legDuration(rec) || 0;
     const answered = isAnswered(rec.Status) || isAnswered(rec.AgentStatus) || secs > 0;
+
+    // Unknown caller on an incoming call: turn them into a lead (only if the org switched this on).
+    if (!lead && inbound) {
+        const cfg = await getBonvoiceConfig(organisationId);
+        if (cfg?.createLeadsFromCalls === true) {
+            lead = await createLeadFromInboundCall(organisationId, customer, agentId, answered, rec).catch((err) => {
+                console.error('[Bonvoice] lead from call failed:', err?.message || err);
+                return null;
+            });
+        }
+    }
+    agentId = agentId || lead?.assignedToId || null;
+
     const data: any = {
         type: 'call',
         direction: inbound ? 'inbound' : 'outbound',
@@ -325,5 +337,76 @@ export async function handleBonvoiceEvent(organisationId: string, rec: BonvoiceL
         await prisma.interaction.create({ data });
     } catch (err: any) {
         if (err?.code !== 'P2002') throw err; // duplicate webhook delivery
+    }
+}
+
+
+const leadsInFlight = new Set<string>();
+
+/**
+ * New number phoned the business line: create a lead, give it to the agent who answered
+ * (matched by their Bonvoice/profile number) or else to the org's assignment rules.
+ */
+async function createLeadFromInboundCall(organisationId: string, customer: string, agentId: string | null, answered: boolean, rec: BonvoiceLegRecord) {
+    const key = `${organisationId}:${customer}`;
+    if (leadsInFlight.has(key)) return null;
+    leadsInFlight.add(key);
+    try {
+        const { ContactLinkService } = await import('./contactLinkService');
+        if (await ContactLinkService.isBlocked(organisationId, customer)) return null;
+
+        const org = await prisma.organisation.findUnique({ where: { id: organisationId }, select: { leadStatuses: true } });
+        const statuses = Array.isArray(org?.leadStatuses) ? (org!.leadStatuses as any[]) : [];
+        const status = statuses.find((s) => s?.isDefault)?.id || 'new';
+
+        const agent = agentId ? await prisma.user.findUnique({ where: { id: agentId }, select: { id: true, branchId: true } }) : null;
+        const created = await prisma.lead.create({
+            data: {
+                firstName: `Caller ${customer.slice(-4)}`,
+                lastName: '',
+                phone: customer,
+                phoneCountryCode: '+91',
+                country: 'India',
+                countryCode: 'IN',
+                source: 'other',
+                status,
+                organisationId,
+                assignedToId: agent?.id || undefined,
+                branchId: agent?.branchId || undefined,
+                createdById: agent?.id || undefined,
+                enquiryAbout: answered ? 'Incoming call (answered)' : 'Incoming call (missed)',
+                sourceDetails: {
+                    originalSource: 'Phone call (Bonvoice)',
+                    bonvoiceCallId: rec.callID || null,
+                    dialledNumber: rec.DisplayNumber || rec.DestinationNumber || null,
+                    answered,
+                },
+            },
+            select: { id: true, branchId: true, assignedToId: true, firstName: true, phone: true, organisationId: true, source: true },
+        });
+
+        let ownerId: string | null = created.assignedToId || null;
+        if (agent) {
+            await prisma.leadHistory.create({
+                data: { leadId: created.id, fieldName: 'assignedToId', oldValue: null, newValue: agent.id, changedById: agent.id, reason: 'Auto-assigned: agent answered the incoming Bonvoice call' },
+            }).catch(() => undefined);
+        } else {
+            const { DistributionService } = await import('./distributionService');
+            ownerId = (await DistributionService.assignLead(created, organisationId).catch(() => null)) || null;
+        }
+
+        if (ownerId) {
+            const { NotificationService } = await import('./notificationService');
+            await NotificationService.send(
+                ownerId,
+                answered ? 'New lead from incoming call' : 'Missed call from a new number',
+                answered ? `${customer} called and is now your lead.` : `${customer} called and nobody answered. Please call back.`,
+                'info',
+            ).catch(() => undefined);
+        }
+        try { (await import('../socket')).emitToOrg(organisationId, 'lead_created', { ...created, assignedToId: ownerId }); } catch { /* realtime is best effort */ }
+        return { id: created.id, branchId: created.branchId, assignedToId: ownerId };
+    } finally {
+        leadsInFlight.delete(key);
     }
 }
