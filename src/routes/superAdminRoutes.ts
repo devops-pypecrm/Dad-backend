@@ -30,6 +30,7 @@ import {
 } from '../controllers/subscriptionPlanController';
 import { protect } from '../middleware/authMiddleware';
 import { getSystemSettings, updateSystemSettings } from '../controllers/systemSettingsController';
+import { setThemeFlags } from '../controllers/themeController';
 import { getAiSettings, updateAiSettings } from '../controllers/aiSettingsController';
 import { getGlobalRoles, upsertGlobalRole } from '../controllers/roleController';
 import { exportPlatformData, restorePlatformData } from '../controllers/backupController';
@@ -86,6 +87,9 @@ router.post('/platform/restore', protect, restorePlatformData);
 // System Settings
 router.get('/settings', protect, getSystemSettings);
 router.put('/settings', protect, updateSystemSettings);
+
+// Seasonal theme switch (super admin enforced in the controller)
+router.put('/theme', protect, setThemeFlags);
 
 // AI Integration (Gemini/Groq key management, superadmin-gated + encrypted at rest)
 router.get('/ai-settings', protect, getAiSettings);

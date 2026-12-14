@@ -55,6 +55,7 @@ import apiKeyRoutes from './routes/apiKeyRoutes';
 import subscriptionPlanRoutes from './routes/subscriptionPlanRoutes';
 import licenseRoutes from './routes/licenseRoutes';
 import notificationRoutes from './routes/notificationRoutes';
+import { getThemeFlags } from './controllers/themeController';
 import superAdminRoutes from './routes/superAdminRoutes';
 import salesTargetRoutes from './routes/salesTargetRoutes';
 import trainingRoutes from './routes/trainingRoutes';
@@ -351,6 +352,7 @@ import { seoMiddleware } from './middleware/seoMiddleware';
 app.use(seoMiddleware);
 app.use('/', sitemapRoutes);
 app.use('/api', sitemapRoutes);
+app.get('/api/theme', getThemeFlags); // public: seasonal theme flag
 
 // Auth & Core (with enhanced security)
 app.use('/api/reports', verifyCSRFToken, reportRoutes);
