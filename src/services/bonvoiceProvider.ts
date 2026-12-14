@@ -2,7 +2,7 @@ import axios from 'axios';
 import crypto from 'crypto';
 import prisma from '../config/prisma';
 import { synchronizeDurations } from '../utils/callUtils';
-import { getBonvoiceCredentials, markBonvoiceStatus } from './bonvoiceService';
+import { getBonvoiceCredentials, markBonvoiceStatus, pickCallerNumber } from './bonvoiceService';
 
 /**
  * Bonvoice PBX client — implements the public API documented at
@@ -42,14 +42,23 @@ export async function bonvoiceLogin(username: string, password: string): Promise
     return token;
 }
 
+const loginInFlight = new Map<string, Promise<string>>();
+
 async function getToken(organisationId: string, force = false): Promise<string> {
     const cached = tokenCache.get(organisationId);
     if (!force && cached && Date.now() - cached.at < TOKEN_TTL_MS) return cached.token;
-    const creds = await getBonvoiceCredentials(organisationId);
-    if (!creds) throw new Error('Bonvoice is not connected for this organisation');
-    const token = await bonvoiceLogin(creds.username, creds.password);
-    tokenCache.set(organisationId, { token, at: Date.now() });
-    return token;
+    // Many agents clicking at once must not each trigger a Bonvoice login.
+    const pending = loginInFlight.get(organisationId);
+    if (pending) return pending;
+    const run = (async () => {
+        const creds = await getBonvoiceCredentials(organisationId);
+        if (!creds) throw new Error('Bonvoice is not connected for this organisation');
+        const token = await bonvoiceLogin(creds.username, creds.password);
+        tokenCache.set(organisationId, { token, at: Date.now() });
+        return token;
+    })().finally(() => loginInFlight.delete(organisationId));
+    loginInFlight.set(organisationId, run);
+    return run;
 }
 
 export const clearBonvoiceToken = (organisationId: string) => tokenCache.delete(organisationId);
@@ -107,6 +116,7 @@ export async function clickToCall(input: ClickToCallInput) {
     if (!creds) throw new Error('Bonvoice is not connected. An admin can connect it in Settings → Integrations.');
     if (!creds.callerId) throw new Error('Bonvoice caller ID is not set. Ask an admin to finish the Bonvoice setup.');
 
+    const agentUser = await prisma.user.findUnique({ where: { id: input.userId }, select: { branchId: true, integrations: true } });
     const agentRaw = await resolveAgentNumber(input.userId);
     if (!agentRaw) throw new Error('Your phone number for Bonvoice is not set. Ask an admin to add it under Bonvoice → Agents.');
     const agentNumber = toBonvoiceNumber(agentRaw);
@@ -119,6 +129,11 @@ export async function clickToCall(input: ClickToCallInput) {
         branchId = lead?.branchId || null;
     }
 
+    const dial = pickCallerNumber(creds, {
+        numberId: (agentUser?.integrations as any)?.bonvoice?.numberId,
+        branchIds: [branchId, agentUser?.branchId],
+    });
+
     const interaction = await prisma.interaction.create({
         data: {
             type: 'call',
@@ -127,7 +142,7 @@ export async function clickToCall(input: ClickToCallInput) {
             description: 'Click-to-call via Bonvoice',
             callStatus: 'initiated',
             phoneNumber: customerNumber,
-            callerId: creds.callerId,
+            callerId: dial.callerId,
             callSessionId: `bv_${eventID}`,
             leadId: input.leadId || null,
             contactId: input.contactId || null,
@@ -141,12 +156,12 @@ export async function clickToCall(input: ClickToCallInput) {
         autocallType: '3',
         destination: agentNumber,
         ringStrategy: 'ringall',
-        legACallerID: creds.callerId,
-        legAChannelID: creds.channelId,
+        legACallerID: dial.callerId,
+        legAChannelID: dial.channelId,
         legADialAttempts: '1',
         legBDestination: customerNumber,
-        legBCallerID: creds.callerId,
-        legBChannelID: creds.channelId,
+        legBCallerID: dial.callerId,
+        legBChannelID: dial.channelId,
         legBDialAttempts: '1',
         eventID,
         callBackParams: { orgId: input.organisationId, interactionId: interaction.id },
@@ -168,7 +183,7 @@ export async function clickToCall(input: ClickToCallInput) {
         setTimeout(() => { reconcileFromLog(input.organisationId, eventID).catch(() => undefined); }, delay).unref?.();
     }
 
-    return { interactionId: interaction.id, eventID, agentNumber };
+    return { interactionId: interaction.id, eventID, agentNumber, callerId: dial.callerId };
 }
 
 // ─── Call events (webhook + log fallback) ─────────────────────────────────────
