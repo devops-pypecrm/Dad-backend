@@ -20,5 +20,7 @@ router.get('/google/auth-url', c.googleAuthUrl);
 router.post('/google/callback', c.googleCallback);
 router.get('/google/status', c.googleStatus);
 router.delete('/google', c.googleDisconnect);
+router.put('/meet-script', c.meetScriptSave);
+router.delete('/meet-script', c.meetScriptRemove);
 
 export default router;

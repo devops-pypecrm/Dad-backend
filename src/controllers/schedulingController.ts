@@ -183,3 +183,21 @@ export const googleDisconnect = async (req: Request, res: Response) => {
     try { await SchedulingGoogleService.disconnect((req as any).user.id); res.json({ success: true }); }
     catch (e) { fail(res, e, 'Failed to disconnect'); }
 };
+
+export const meetScriptSave = async (req: Request, res: Response) => {
+    try {
+        const user = (req as any).user;
+        const admin = ['admin', 'org_admin', 'super_admin'].includes(String(user.role || '').toLowerCase().replace(/\s+/g, '_'));
+        await SchedulingGoogleService.saveMeetScript(user.id, getOrgId(user) as string, req.body || {}, admin);
+        res.json({ success: true });
+    } catch (e) { fail(res, e, 'Could not save the script'); }
+};
+
+export const meetScriptRemove = async (req: Request, res: Response) => {
+    try {
+        const user = (req as any).user;
+        const admin = ['admin', 'org_admin', 'super_admin'].includes(String(user.role || '').toLowerCase().replace(/\s+/g, '_'));
+        await SchedulingGoogleService.removeMeetScript(user.id, getOrgId(user) as string, admin);
+        res.json({ success: true });
+    } catch (e) { fail(res, e, 'Could not remove the script'); }
+};
