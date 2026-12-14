@@ -117,18 +117,54 @@ export const MetaConversionService = {
 
             // 4. Send Request
             // Graph API: POST /<PIXEL_ID>/events
-            await axios.post(`https://graph.facebook.com/v18.0/${pixelId}/events`, payload, {
+            const testEventCode = (org.integrations as any)?.meta?.testEventCode;
+            const resp = await axios.post(`https://graph.facebook.com/v18.0/${pixelId}/events`, testEventCode ? { ...payload, test_event_code: testEventCode } : payload, {
                 params: { access_token: accessToken } // Pass here to be safe
             });
 
             console.log(`[MetaConversions] ${events.length} event(s) sent successfully`);
+            await logDelivery(organisationId, events, pixelId, 'success', resp.data);
 
         } catch (error: any) {
             console.error('[MetaConversions] Failed to send event:', error.response?.data || error.message);
+            await logDelivery(organisationId, Array.isArray(event) ? event : [event], undefined, 'failed', error.response?.data || { message: error.message });
             // Don't throw, just log. We don't want to break the main flow.
         }
     }
 };
+
+// Stores a delivery record per event (viewable at GET /api/meta/capi-log) so we can
+// show Meta exactly what was sent and what Meta replied (events_received, fbtrace_id).
+async function logDelivery(organisationId: string, events: ConversionEvent[], pixelId: string | undefined, status: 'success' | 'failed', response: any) {
+    try {
+        await prisma.auditLog.createMany({
+            data: events.map((e) => ({
+                action: 'META_CAPI_EVENT',
+                entity: 'Lead',
+                entityId: e.userData.externalId || null,
+                organisationId,
+                details: {
+                    status,
+                    eventName: e.eventName,
+                    eventId: e.userData.externalId ? `${e.userData.externalId}-${e.eventName}` : null,
+                    pixelId: pixelId || null,
+                    metaLeadIdIncluded: !!e.userData.leadId,
+                    metaLeadId: e.userData.leadId || null,
+                    matchKeys: {
+                        email: !!e.userData.email,
+                        phone: !!e.userData.phone,
+                        externalId: !!e.userData.externalId,
+                        firstName: !!e.userData.firstName,
+                        lastName: !!e.userData.lastName,
+                    },
+                    metaResponse: response || null,
+                },
+            })),
+        });
+    } catch (e: any) {
+        console.error('[MetaConversions] log failed:', e.message);
+    }
+}
 
 // Simple SHA256 Hash Helper (using crypto)
 import crypto from 'crypto';

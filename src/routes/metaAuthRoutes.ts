@@ -782,6 +782,21 @@ router.post('/disconnect', protect, async (req: AuthRequest, res: Response) => {
  * GET /api/meta/status
  * Gets current Meta/WhatsApp connection status
  */
+router.get('/capi-log', protect, async (req: AuthRequest, res: Response) => {
+    try {
+        const orgId = (req.user as any).organisationId;
+        const logs = await prisma.auditLog.findMany({
+            where: { organisationId: orgId, action: 'META_CAPI_EVENT' },
+            orderBy: { createdAt: 'desc' },
+            take: Math.min(Number(req.query.limit) || 50, 200),
+            select: { id: true, entityId: true, details: true, createdAt: true },
+        });
+        res.json(logs);
+    } catch (e: any) {
+        res.status(500).json({ message: e.message });
+    }
+});
+
 router.get('/status', protect, async (req: AuthRequest, res: Response) => {
     try {
         const orgId = req.user!.organisationId;

@@ -126,7 +126,12 @@ export const DistributionService = {
 
             // 2. Iterate through rules to find a match
             let matchedAnyRule = false;
-            for (const rule of rules) {
+            // Catch-all rules (no usable conditions) are evaluated LAST, so a lead that
+            // belongs to a campaign/form/source with its own rule always goes to that
+            // rule and is exempt from the catch-all. Order within each group is unchanged.
+            const isCatchAll = (r: any) => !this.hasConditions(r);
+            const orderedRules = [...rules.filter((r: any) => !isCatchAll(r)), ...rules.filter(isCatchAll)];
+            for (const rule of orderedRules) {
                 // Branch check removed as branchId is only used for UI filtering of users when creating rules.
 
                 if (this.matchesRule(rule, lead)) {
@@ -349,6 +354,14 @@ export const DistributionService = {
      * Check if lead matches the rule criteria
      * Supports nested field access like "sourceDetails.campaignName"
      */
+    /** True when the rule has at least one usable (non-blank) condition. */
+    hasConditions(rule: any): boolean {
+        const raw = rule?.criteria;
+        if (!Array.isArray(raw)) return false;
+        return raw.some((c: any) => c && typeof c === 'object' && c.field && c.value !== undefined && c.value !== null &&
+            !(typeof c.value === 'string' && c.value.trim() === '') && !(Array.isArray(c.value) && c.value.length === 0));
+    },
+
     matchesRule(rule: any, lead: any): boolean {
         const rawCriteria = rule.criteria as any[];
         if (!rawCriteria || !Array.isArray(rawCriteria) || rawCriteria.length === 0) return true;

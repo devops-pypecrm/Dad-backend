@@ -38,7 +38,20 @@ function registerSuspensionGuard(client: PrismaClient) {
                 }
             }
         }
-        return next(params);
+        const result = await next(params);
+        // Keep open follow-ups with the lead: whenever a lead's owner changes, its
+        // not-yet-completed follow-ups move to the new owner (covers every path, incl.
+        // rotation and re-enquiry owner moves that didn't do this themselves).
+        if (params.model === 'Lead' && params.action === 'update' && result?.id &&
+            typeof params.args?.data?.assignedToId === 'string' && result.assignedToId === params.args.data.assignedToId) {
+            try {
+                await (client as any).followUp.updateMany({
+                    where: { leadId: result.id, isDeleted: false, status: { notIn: ['completed'] }, assignedToId: { not: result.assignedToId } },
+                    data: { assignedToId: result.assignedToId }
+                });
+            } catch (e) { console.error('[followUp-follow-lead] failed', (e as Error).message); }
+        }
+        return result;
     });
 }
 

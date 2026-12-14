@@ -299,10 +299,14 @@ export const MetaLeadService = {
             // sync (Ads Manager checkbox) even while the ad account/page stays connected.
             // Absence from this list means "still enabled" so existing orgs/campaigns are
             // unaffected until someone explicitly unchecks one.
-            if (metaLeadData.campaign_id) {
-                const disabledCampaignIds = (orgIntegrations?.meta?.disabledLeadSyncCampaignIds as string[]) || [];
-                if (disabledCampaignIds.includes(String(metaLeadData.campaign_id))) {
-                    console.log(`[MetaLeadService] Lead ${leadgenId} skipped — campaign ${metaLeadData.campaign_id} is disabled for lead sync in Org ${orgId}.`);
+            {
+                const metaCfg = orgIntegrations?.meta || {};
+                const disabledCampaignIds = (metaCfg.disabledLeadSyncCampaignIds as string[]) || [];
+                const disabledNames = ((metaCfg.disabledLeadSyncCampaignNames as string[]) || []).map(n => String(n).trim().toLowerCase());
+                const byId = !!metaLeadData.campaign_id && disabledCampaignIds.includes(String(metaLeadData.campaign_id));
+                const byName = !!metaLeadData.campaign_name && disabledNames.includes(String(metaLeadData.campaign_name).trim().toLowerCase());
+                if (byId || byName) {
+                    console.log(`[MetaLeadService] Lead ${leadgenId} skipped — campaign ${metaLeadData.campaign_id || metaLeadData.campaign_name} is disabled for lead sync in Org ${orgId}.`);
                     return;
                 }
             }

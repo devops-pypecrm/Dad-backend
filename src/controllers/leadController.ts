@@ -675,8 +675,16 @@ export const getLeadById = async (req: express.Request, res: express.Response) =
         const closedOpportunityStatus = closedOpp ? (closedOpp.stage === 'closed_won' ? 'Won' : 'Lost') : null;
         const wonTeamName = closedOpp?.stage === 'closed_won' ? ((closedOpp as any).wonTeam?.name ?? null) : null;
 
+        // What the lead's next follow-up is about (name / description), shown under the due date
+        const nextFollowUpDetail = await prisma.followUp.findFirst({
+            where: { leadId: lead.id, isDeleted: false, status: { notIn: ['completed', 'deferred'] } },
+            orderBy: { dueDate: 'asc' },
+            select: { id: true, subject: true, description: true, priority: true, dueDate: true, assignedTo: { select: { firstName: true, lastName: true } } }
+        });
+
         res.json({
             ...lead,
+            nextFollowUpDetail,
             isConverted: lead.convertedOpportunities.length > 0,
             closedOpportunityStatus,
             wonTeamName
@@ -874,9 +882,12 @@ export const updateLead = async (req: express.Request, res: express.Response) =>
             // This trains Meta's algorithm to find high-quality leads, not just cheap ones.
             import('../services/metaConversionService').then(({ MetaConversionService }) => {
                 let eventName = '';
-                if (updates.status === 'qualified') eventName = 'Lead_Qualified';
-                else if (updates.status === 'converted') eventName = 'Lead_Converted';
-                else if (updates.status === 'lost' || updates.status === 'rejected') eventName = 'Lead_Disqualified';
+                // Normalise so custom names like "Qualified Lead" / "Not Qualified" still map.
+                const st = String(updates.status || '').toLowerCase().replace(/[^a-z]/g, '');
+                if (['qualified', 'qualifiedlead'].includes(st)) eventName = 'Lead_Qualified';
+                else if (['converted', 'won', 'closedwon'].includes(st)) eventName = 'Lead_Converted';
+                else if (['lost', 'rejected', 'disqualified', 'unqualified', 'notqualified', 'closedlost'].includes(st)) eventName = 'Lead_Disqualified';
+                const metaLeadId = (currentLead as any).sourceDetails?.metaLeadgenId || null;
 
                 if (eventName) {
                     MetaConversionService.sendEvent(currentLead.organisationId, {
@@ -887,6 +898,7 @@ export const updateLead = async (req: express.Request, res: express.Response) =>
                             firstName: currentLead.firstName,
                             lastName: currentLead.lastName,
                             externalId: currentLead.id,
+                            leadId: metaLeadId,
                         },
                         customData: {
                             lead_status: updates.status,
