@@ -156,6 +156,26 @@ export const cancelBooking = async (req: Request, res: Response) => {
     } catch (e) { fail(res, e, 'Failed to cancel booking'); }
 };
 
+export const createBookingMeetLink = async (req: Request, res: Response) => {
+    try {
+        const { user, organisationId } = ctx(req);
+        const b = await prisma.schedulingBooking.findFirst({
+            where: { id: req.params.id, hostId: user.id, organisationId: organisationId || '', status: 'confirmed' },
+            include: { eventType: { select: { title: true } } },
+        });
+        if (!b) return res.status(404).json({ message: 'Booking not found' });
+        if (b.meetUrl) return res.json({ meetUrl: b.meetUrl });
+        const r = await SchedulingGoogleService.createMeetEvent(user.id, {
+            summary: `${b.eventType.title}: ${b.inviteeName}`,
+            description: b.notes || undefined,
+            start: b.startTime, end: b.endTime, attendeeEmail: b.inviteeEmail, attendeeName: b.inviteeName,
+        });
+        if (!r?.meetUrl) return res.status(400).json({ message: 'Connect Google or the Apps Script first (Scheduling → Event types), then try again.' });
+        await prisma.schedulingBooking.update({ where: { id: b.id }, data: { meetUrl: r.meetUrl, googleEventId: r.eventId } });
+        res.json({ meetUrl: r.meetUrl });
+    } catch (e: any) { res.status(400).json({ message: e?.message || 'Could not create the Meet link' }); }
+};
+
 // ── Google Calendar / Meet connection ────────────────────────────────────────
 export const googleAuthUrl = async (_req: Request, res: Response) => {
     if (!SchedulingGoogleService.isConfigured()) return res.status(500).json({ message: 'Google OAuth not configured. Contact your admin.' });
