@@ -19,8 +19,20 @@ async function loadMeetScript(userId: string): Promise<{ url: string; secret: st
 }
 
 async function callMeetScript(cfg: { url: string; secret: string }, body: Record<string, any>) {
-    const res = await axios.post(cfg.url, { ...body, secret: cfg.secret }, { timeout: 25000, headers: { 'Content-Type': 'text/plain;charset=utf-8' }, maxRedirects: 5 });
-    if (typeof res.data !== 'object' || res.data?.error) throw new Error(res.data?.error || 'Apps Script did not return JSON (is the web app set to "Anyone"?)');
+    let res;
+    try {
+        res = await axios.post(cfg.url, { ...body, secret: cfg.secret }, { timeout: 25000, headers: { 'Content-Type': 'text/plain;charset=utf-8' }, maxRedirects: 5 });
+    } catch (err: any) {
+        const code = err.response?.status;
+        if (code === 404) throw new Error('Google could not find that web app URL. Copy the Web app URL again from Deploy → Manage deployments (it must end with /exec).');
+        if (code === 401 || code === 403) throw new Error('Google refused access. When deploying, set "Who has access" to Anyone, then redeploy.');
+        throw new Error(`Could not reach the script (${code || err.code || err.message}).`);
+    }
+    if (typeof res.data !== 'object' || res.data === null) {
+        throw new Error('The URL did not answer like the script. Set "Who has access" to Anyone (not "Anyone with Google account"), deploy a new version, and use the URL ending in /exec.');
+    }
+    if (res.data.error === 'unauthorized') throw new Error('The secret does not match the SECRET in the script.');
+    if (res.data.error) throw new Error(`Script error: ${res.data.error}`);
     return res.data;
 }
 
