@@ -17,7 +17,7 @@ export const billingOverview = async (req: Request, res: Response) => {
         const users = await prisma.user.groupBy({ by: ['organisationId'], where: { isDeleted: false, isActive: true }, _count: { _all: true } });
         const uc = new Map(users.map((u) => [u.organisationId, u._count._all]));
         const rows = orgs.map((o) => {
-            const mine = invs.filter((i) => i.organisationId === o.id);
+            const mine = invs.filter((i) => i.organisationId === o.id && i.status !== 'cancelled');
             const pending = mine.filter((i) => i.status === 'pending');
             return { ...o, rate: o.billingRate ?? DEFAULT_RATE, seats: uc.get(o.id) || 0, invoices: mine.length, pendingCount: pending.length, pendingAmount: pending.reduce((a, i) => a + i.total, 0), paidAmount: mine.filter((i) => i.status === 'paid').reduce((a, i) => a + i.total, 0), lastInvoice: mine[0] || null };
         });
@@ -34,7 +34,7 @@ export const listInvoices = async (req: Request, res: Response) => {
     try {
         const { status, organisationId, month } = req.query as Record<string, string>;
         const where: any = {};
-        if (status === 'pending' || status === 'paid') where.status = status;
+        if (status === 'pending' || status === 'paid' || status === 'cancelled') where.status = status;
         if (organisationId) where.organisationId = organisationId;
         if (month && YM.test(month)) { const [y, m] = month.split('-').map(Number); where.periodStart = { lte: new Date(Date.UTC(y, m, 1)) }; where.periodEnd = { gte: new Date(Date.UTC(y, m - 1, 1)) }; }
         const invoices = await prisma.billingInvoice.findMany({ where, orderBy: [{ periodStart: 'desc' }, { createdAt: 'desc' }], take: 500 });
@@ -90,12 +90,22 @@ export const generateInvoices = async (req: Request, res: Response) => {
 export const updateInvoice = async (req: Request, res: Response) => {
     if (!guard(req, res)) return;
     try {
-        const { status, paymentNote, notes, dueDate } = req.body || {};
+        const { status, paymentNote, notes, dueDate, cancelReason } = req.body || {};
         const data: any = {};
+        const current = await prisma.billingInvoice.findUnique({ where: { id: req.params.id } });
+        if (!current) return res.status(404).json({ message: 'Invoice not found' });
+        if (current.status === 'cancelled') return res.status(400).json({ message: 'This invoice is cancelled and cannot be changed.' });
+        if (status === 'cancelled') {
+            if (current.status === 'paid') return res.status(400).json({ message: 'A paid invoice cannot be cancelled.' });
+            const reason = String(cancelReason || '').trim();
+            if (reason.length < 5) return res.status(400).json({ message: 'Please give the reason for cancelling this invoice.' });
+            data.status = 'cancelled'; data.paidAt = null;
+            data.notes = `CANCELLED on ${new Date().toISOString().slice(0, 10)}: ${reason}${current.notes ? `\n${current.notes}` : ''}`;
+        }
         if (status === 'paid') { data.status = 'paid'; data.paidAt = new Date(); }
         if (status === 'pending') { data.status = 'pending'; data.paidAt = null; }
         if (paymentNote !== undefined) data.paymentNote = paymentNote;
-        if (notes !== undefined) data.notes = notes;
+        if (notes !== undefined && status !== 'cancelled') data.notes = notes;
         if (dueDate) data.dueDate = new Date(dueDate);
         res.json(await prisma.billingInvoice.update({ where: { id: req.params.id }, data }));
     } catch (e) { fail(res, e); }
@@ -103,7 +113,8 @@ export const updateInvoice = async (req: Request, res: Response) => {
 
 export const deleteInvoice = async (req: Request, res: Response) => {
     if (!guard(req, res)) return;
-    try { await prisma.billingInvoice.delete({ where: { id: req.params.id } }); res.json({ message: 'Invoice deleted' }); } catch (e) { fail(res, e); }
+    // Issued invoices are never deleted (the numbered series must stay complete) — they are cancelled with a reason instead.
+    res.status(400).json({ message: 'Invoices cannot be deleted. Cancel the invoice with a reason instead.' });
 };
 
 export const updateOrgBilling = async (req: Request, res: Response) => {
