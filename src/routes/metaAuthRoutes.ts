@@ -507,11 +507,21 @@ router.get('/callback', async (req, res) => {
                 connectedAt: new Date().toISOString()
             }));
 
-            // Merge new accounts into metaAccounts
+            // Merge new accounts into metaAccounts without disconnecting or wiping existing ones
             for (const newAcc of newAccounts) {
                 const existingIndex = metaAccounts.findIndex((acc: any) => acc.pageId === newAcc.pageId);
                 if (existingIndex >= 0) {
-                    metaAccounts[existingIndex] = { ...metaAccounts[existingIndex], ...newAcc };
+                    const existing = metaAccounts[existingIndex];
+                    const preservedAdAccountId = newAcc.adAccountId || existing.adAccountId || null;
+                    const preservedAdAccountName = newAcc.adAccountName || existing.adAccountName || null;
+                    metaAccounts[existingIndex] = {
+                        ...existing,
+                        ...newAcc,
+                        connected: Boolean(existing.connected || newAcc.connected),
+                        adAccountId: preservedAdAccountId,
+                        adAccountName: preservedAdAccountName,
+                        needsAdAccountSelection: preservedAdAccountId ? false : newAcc.needsAdAccountSelection,
+                    };
                 } else {
                     metaAccounts.push(newAcc);
                 }
