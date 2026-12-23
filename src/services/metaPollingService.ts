@@ -5,6 +5,7 @@ import { decrypt } from '../utils/encryption';
 import logger from '../utils/logger';
 
 let isPolling = false;
+let isCampaignFlushing = false;
 
 // Rate-limit cooldown map: pageId -> timestamp when cooldown expires
 const rateLimitCooldown = new Map<string, number>();
@@ -79,16 +80,23 @@ export const MetaPollingService = {
                     try {
                         const accessToken = decrypt(account.accessToken);
                         
-                        // 1. Get leadgen forms
-                        const formsResponse = await axios.get(`https://graph.facebook.com/v18.0/${account.pageId}/leadgen_forms`, {
-                            params: {
-                                access_token: accessToken,
-                                fields: 'id,name,status',
-                                limit: 50
-                            }
-                        });
-
-                        const allForms = formsResponse.data.data || [];
+                        // 1. Get all leadgen forms (paginated up to 5 pages = 500 forms)
+                        const allForms: any[] = [];
+                        let formsAfter: string | undefined;
+                        for (let fp = 0; fp < 5; fp++) {
+                            const formsResponse = await axios.get(`https://graph.facebook.com/v18.0/${account.pageId}/leadgen_forms`, {
+                                params: {
+                                    access_token: accessToken,
+                                    fields: 'id,name,status',
+                                    limit: 100,
+                                    ...(formsAfter ? { after: formsAfter } : {})
+                                }
+                            });
+                            const pageForms = formsResponse.data.data || [];
+                            allForms.push(...pageForms);
+                            formsAfter = formsResponse.data.paging?.cursors?.after;
+                            if (!formsAfter || !pageForms.length) break;
+                        }
                         const forms = allForms.filter((f: any) => f.status === 'ACTIVE');
 
                         // Widened from a 32-min buffer (just the 30-min cron interval + 2 min
@@ -199,6 +207,155 @@ export const MetaPollingService = {
             logger.error('Critical error in MetaPollingService:', error, 'MetaPolling');
         } finally {
             isPolling = false;
+        }
+    },
+
+    /**
+     * Hourly campaign-level flush across all active organisations.
+     * For every connected Meta account and every synced/enabled campaign,
+     * fetches leads from the last 24 hours by campaign -> ads -> leads and
+     * routes any missed leads through MetaLeadGuard + MetaLeadService so
+     * already-fetched leads are skipped without duplication.
+     */
+    async flushCampaignLeadsForAllOrganisations() {
+        if (isCampaignFlushing) {
+            logger.info('Hourly campaign flush is already in progress, skipping this run.', 'MetaCampaignFlush');
+            return;
+        }
+
+        isCampaignFlushing = true;
+        try {
+            const organisations = await prisma.organisation.findMany({
+                where: { isDeleted: false, status: 'active' },
+                select: { id: true, name: true, integrations: true }
+            });
+
+            const sinceTime = Math.floor(Date.now() / 1000) - (24 * 60 * 60);
+            logger.info(`Starting hourly campaign lead flush across ${organisations.length} organisations (since ${new Date(sinceTime * 1000).toISOString()}).`, 'MetaCampaignFlush');
+
+            for (const org of organisations) {
+                const integrations = (org.integrations as any) || {};
+                const accounts = [...(integrations.metaAccounts || [])];
+                if (integrations.meta?.connected) {
+                    const exists = accounts.some(acc => acc.pageId === integrations.meta.pageId);
+                    if (!exists) accounts.push(integrations.meta);
+                }
+                if (accounts.length === 0) continue;
+
+                const orgUserTokenEncrypted = integrations.meta?.userAccessToken;
+
+                for (const account of accounts) {
+                    if (!account.connected || !account.pageId) continue;
+                    if (isRateLimited(account.pageId)) {
+                        logger.info(`[MetaCampaignFlush] Skipping page ${account.pageName || account.pageId} — rate-limited.`, 'MetaCampaignFlush', undefined, org.id);
+                        continue;
+                    }
+
+                    const tokenStr = account.userAccessToken || orgUserTokenEncrypted || account.accessToken;
+                    if (!tokenStr) continue;
+
+                    try {
+                        const token = decrypt(tokenStr);
+                        let campaignIds: string[] = [];
+
+                        if (Array.isArray(account.allowedCampaignIds) && account.allowedCampaignIds.length > 0) {
+                            campaignIds = account.allowedCampaignIds.map(String);
+                        } else if (account.adAccountId) {
+                            const actRes = await axios.get(`https://graph.facebook.com/v18.0/${account.adAccountId}/campaigns`, {
+                                params: { access_token: token, fields: 'id,status,effective_status', limit: 200 }
+                            });
+                            campaignIds = (actRes.data.data || [])
+                                .filter((c: any) => c.status === 'ACTIVE' || c.effective_status === 'ACTIVE')
+                                .map((c: any) => String(c.id));
+                        }
+
+                        if (campaignIds.length === 0) continue;
+
+                        let flushed = 0;
+                        let skipped = 0;
+
+                        for (const campaignId of campaignIds) {
+                            try {
+                                const adsRes = await axios.get(`https://graph.facebook.com/v18.0/${campaignId}/ads`, {
+                                    params: { access_token: token, fields: 'id,name,status', limit: 100 }
+                                });
+                                const ads = adsRes.data.data || [];
+
+                                for (const ad of ads) {
+                                    let after: string | undefined;
+                                    for (let page = 0; page < 5; page++) {
+                                        const leadsRes = await axios.get(`https://graph.facebook.com/v18.0/${ad.id}/leads`, {
+                                            params: {
+                                                access_token: token,
+                                                fields: 'id,created_time,field_data,ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,form_id,ad_account_id',
+                                                filtering: JSON.stringify([{
+                                                    field: 'time_created',
+                                                    operator: 'GREATER_THAN',
+                                                    value: sinceTime
+                                                }]),
+                                                limit: 200,
+                                                ...(after ? { after } : {})
+                                            }
+                                        });
+                                        const leads = leadsRes.data.data || [];
+                                        if (!leads.length) break;
+
+                                        for (const leadData of leads) {
+                                            try {
+                                                const { MetaLeadGuard } = await import('./metaLeadGuard');
+                                                const lockAcquired = await MetaLeadGuard.acquireLock(leadData.id, org.id);
+                                                if (!lockAcquired) {
+                                                    skipped++;
+                                                    continue;
+                                                }
+                                                try {
+                                                    await MetaLeadService.saveAndDistributeLead(org.id, account.pageId, leadData, leadData.form_id, leadData.ad_id || ad.id);
+                                                    MetaLeadGuard.markSuccess(leadData.id, org.id);
+                                                    flushed++;
+                                                } catch (saveErr: any) {
+                                                    MetaLeadGuard.markFailure(leadData.id, org.id, saveErr);
+                                                    throw saveErr;
+                                                }
+                                            } catch (leadErr: any) {
+                                                if (!leadErr.message?.includes('already exists')) {
+                                                    logger.error(`[MetaCampaignFlush] Error processing lead ${leadData.id}: ${leadErr.message}`, leadErr, 'MetaCampaignFlush', undefined, org.id);
+                                                }
+                                            }
+                                        }
+
+                                        after = leadsRes.data.paging?.cursors?.after;
+                                        if (!after) break;
+                                    }
+                                }
+                            } catch (campErr: any) {
+                                const errCode = campErr.response?.data?.error?.code;
+                                const errStr = JSON.stringify(campErr.response?.data || campErr.message);
+                                if (errCode === 80005 || errStr.includes('80005') || errStr.includes('too many leadgen api calls')) {
+                                    markRateLimited(account.pageId);
+                                    break;
+                                }
+                                logger.error(`[MetaCampaignFlush] Campaign ${campaignId} (${org.name}) error: ${errStr}`, campErr, 'MetaCampaignFlush', undefined, org.id);
+                            }
+                        }
+
+                        if (flushed > 0) {
+                            logger.info(`[MetaCampaignFlush] Flushed ${flushed} missed leads (skipped ${skipped} existing) for ${org.name} (${account.pageName || account.pageId}).`, 'MetaCampaignFlush', undefined, org.id);
+                        }
+                    } catch (accErr: any) {
+                        const errCode = accErr.response?.data?.error?.code;
+                        const errStr = JSON.stringify(accErr.response?.data || accErr.message);
+                        if (errCode === 80005 || errStr.includes('80005') || errStr.includes('too many leadgen api calls')) {
+                            markRateLimited(account.pageId);
+                        } else {
+                            logger.error(`[MetaCampaignFlush] Account ${account.pageId} (${org.name}) error: ${errStr}`, accErr, 'MetaCampaignFlush', undefined, org.id);
+                        }
+                    }
+                }
+            }
+        } catch (error: any) {
+            logger.error('Critical error in MetaCampaignFlush:', error, 'MetaCampaignFlush');
+        } finally {
+            isCampaignFlushing = false;
         }
     },
     

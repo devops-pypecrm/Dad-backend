@@ -346,6 +346,16 @@ export const initCronJobs = () => {
         }
     });
 
+    // Run every 1 hour to flush any missed leads across all synced Meta campaigns
+    cron.schedule('0 * * * *', async () => {
+        try {
+            const { MetaPollingService } = await import('./metaPollingService');
+            await MetaPollingService.flushCampaignLeadsForAllOrganisations();
+        } catch (error) {
+            console.error('[Cron] Error during hourly Meta campaign lead flush:', error);
+        }
+    });
+
     // Run every day at 04:00 AM (Meta Marketing API ping for App Review compliance -
     // a lightweight, read-only Insights API call per connected ad account, satisfying
     // Meta's own "continuous API usage" requirement for retained Marketing API access)
