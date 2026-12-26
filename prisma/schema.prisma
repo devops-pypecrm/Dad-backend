@@ -2724,7 +2724,7 @@ model ExchangeRate {
 // Platform billing (Pype CRM -> client orgs): one invoice may cover several months (`lines`, one per month).
 model BillingInvoice {
   id             String    @id @default(uuid())
-  invoiceNumber  String    @unique
+  invoiceNumber  String
   organisationId String
   periodStart    DateTime
   periodEnd      DateTime
@@ -2747,6 +2747,7 @@ model BillingInvoice {
   @@index([organisationId])
   @@index([status])
   @@index([periodStart])
+  @@unique([invoiceNumber, organisationId])
 }
 
 
